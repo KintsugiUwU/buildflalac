@@ -1,8 +1,8 @@
 import Combine
 import Foundation
 
-/// The settings. Everything except the Jellyfin API key lives in UserDefaults; the key lives
-/// only in the Keychain (see `Keychain`).
+/// The settings. Everything except the Jellyfin API key and the ListenBrainz token lives in
+/// UserDefaults; those two live only in the Keychain (see `Keychain`).
 @MainActor
 final class AppSettings: ObservableObject {
     private enum Key {
@@ -251,6 +251,82 @@ final class AppSettings: ObservableObject {
         if !keyEdited {
             later { $0.loadKey() }
         }
+    }
+
+    // MARK: - The ListenBrainz token
+
+    /// The token as shown in Settings. Saved to the Keychain like the API key: when Settings
+    /// closes, the app quits, or a sync or test starts.
+    @Published private(set) var listenBrainzToken = ""
+    /// Why the token could not be read or saved.
+    @Published private(set) var tokenProblem: String?
+    private var tokenEdited = false
+
+    /// Shows the saved token (when Settings opens).
+    func loadToken() {
+        guard !tokenEdited else { return }
+        Task { [weak self] in
+            let result = await Self.readToken()
+            guard let self, !self.tokenEdited else { return }
+            switch result {
+            case .success(let token):
+                self.listenBrainzToken = token ?? ""
+                self.tokenProblem = nil
+            case .failure(let error):
+                self.tokenProblem = Self.describe(error)
+            }
+        }
+    }
+
+    func editToken(_ token: String) {
+        guard token != listenBrainzToken else { return }
+        listenBrainzToken = token
+        tokenEdited = true
+    }
+
+    /// Saves an edited token now. An emptied field removes the saved token.
+    func saveToken() {
+        guard tokenEdited else { return }
+        let token = Self.trimmed(listenBrainzToken)
+        do {
+            if token.isEmpty {
+                try Keychain.deleteKey(for: Keychain.listenBrainzAccount,
+                                       service: Keychain.listenBrainzService)
+            } else {
+                try Keychain.setKey(token, for: Keychain.listenBrainzAccount,
+                                    service: Keychain.listenBrainzService,
+                                    label: Keychain.listenBrainzLabel)
+            }
+            tokenEdited = false
+            tokenProblem = nil
+        } catch {
+            tokenProblem = Self.describe(error)
+        }
+    }
+
+    /// The token to pass to the engine, read off the main thread like the API key.
+    func currentToken() async -> KeyLookup {
+        saveToken()
+        if tokenEdited {
+            let token = Self.trimmed(listenBrainzToken)
+            return token.isEmpty ? .missing : .key(token)
+        }
+        switch await Self.readToken() {
+        case .success(let token):
+            let token = Self.trimmed(token ?? "")
+            return token.isEmpty ? .missing : .key(token)
+        case .failure(let error):
+            return .failed(Self.describe(error))
+        }
+    }
+
+    private nonisolated static func readToken() async -> Result<String?, any Error> {
+        await Task.detached {
+            Result {
+                try Keychain.key(for: Keychain.listenBrainzAccount,
+                                 service: Keychain.listenBrainzService)
+            }
+        }.value
     }
 
     private nonisolated static func readKey(_ account: String) async -> Result<String?, any Error> {

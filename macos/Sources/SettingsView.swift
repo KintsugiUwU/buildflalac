@@ -6,10 +6,11 @@ enum FolderKind {
     case alac
 }
 
-/// Settings in three tabs, each a form in the classic two-column layout.
+/// Settings in four tabs, each a form in the classic two-column layout.
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var tester: JellyfinTester
+    @ObservedObject var listenBrainzTester: ListenBrainzTester
     @ObservedObject var noLyrics: NoLyricsList
     let chooseFolder: (FolderKind) -> Void
     let addSongsWithoutLyrics: () -> Void
@@ -26,6 +27,9 @@ struct SettingsView: View {
             jellyfin
                 .tabItem { Text("Jellyfin") }
                 .tag("jellyfin")
+            listenBrainz
+                .tabItem { Text("ListenBrainz") }
+                .tag("listenbrainz")
             lyrics
                 .tabItem { Text("Lyrics") }
                 .tag("lyrics")
@@ -37,6 +41,7 @@ struct SettingsView: View {
         .onChange(of: settings.jellyfinUser) { _ in tester.reset() }
         .onChange(of: settings.jellyfinKey) { _ in tester.reset() }
         .onChange(of: settings.jellyfinMusicPath) { _ in tester.reset() }
+        .onChange(of: settings.listenBrainzToken) { _ in listenBrainzTester.reset() }
         .onChange(of: settings.alacFolder) { _ in noLyrics.load(stateFolder: settings.stateFolderURL) }
     }
 
@@ -183,6 +188,56 @@ struct SettingsView: View {
             parts.append(plays == 1 ? "1 play" : "\(Format.count(plays)) plays")
         }
         return parts.isEmpty ? "Connected." : "Connected: \(parts.joined(separator: ", "))."
+    }
+
+    // MARK: - ListenBrainz
+
+    private var listenBrainz: some View {
+        Form {
+            Row("User token:") {
+                SecureField("User token", text: Binding(
+                    get: { settings.listenBrainzToken },
+                    set: { settings.editToken($0) }
+                ))
+                .labelsHidden()
+            }
+            if let problem = settings.tokenProblem {
+                Row("") {
+                    Warning(text: problem)
+                }
+            }
+
+            Gap()
+            Row("") {
+                Button("Test") { listenBrainzTester.test(settings) }
+                    .disabled(settings.listenBrainzToken.isEmpty
+                        || listenBrainzTester.state == .testing)
+                listenBrainzResult
+                Spacer(minLength: 0)
+            }
+            Row("") {
+                Note("With a token, the plays the library gets from an iPod are also sent to "
+                    + "ListenBrainz. Plays made in Jellyfin are sent by Jellyfin’s ListenBrainz "
+                    + "plugin. The token is on listenbrainz.org under Settings, and is kept in "
+                    + "this Mac’s Keychain.")
+            }
+        }
+        .padding(20)
+    }
+
+    @ViewBuilder private var listenBrainzResult: some View {
+        switch listenBrainzTester.state {
+        case .idle:
+            EmptyView()
+        case .testing:
+            ProgressView()
+                .controlSize(.small)
+        case .passed(let user):
+            Text(user.map { "Connected as \($0)." } ?? "Connected.")
+                .fixedSize(horizontal: false, vertical: true)
+        case .failed(let message):
+            Warning(text: message)
+        }
     }
 
     // MARK: - Lyrics

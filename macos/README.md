@@ -28,7 +28,9 @@ open -n macos/build/Flalac.app --env FLALAC_ENGINE="$PWD/macos/dev/fake-engine"
 ## Engine contract
 
 The app runs `<app>/Contents/Resources/engine/flalac-engine`, or `$FLALAC_ENGINE` when set.
-The Jellyfin API key is never an argument: it is passed in `FLALAC_JELLYFIN_KEY`. The app
+The Jellyfin API key is never an argument: it is passed in `FLALAC_JELLYFIN_KEY`, and the
+ListenBrainz token in `FLALAC_LISTENBRAINZ_TOKEN` (`sync` with a library, and
+`test-listenbrainz`). The app
 also sets `PYTHONUNBUFFERED=1` and `PYTHONIOENCODING=utf-8`.
 
 ```text
@@ -39,6 +41,7 @@ flalac-engine sync --source <FLAC dir> --target <ALAC dir> [--state <dir>]
     --max-bit-depth 16|24|0 --max-sample-rate 44100|48000|0
     [--confirm-deletes [COUNT]]
 flalac-engine test-jellyfin --jellyfin-url <url> --jellyfin-user <user> [--jellyfin-music-path <path>]
+flalac-engine test-listenbrainz
 flalac-engine version
 ```
 
@@ -51,7 +54,8 @@ flalac-engine version
 
 stdout is one JSON object per line: `stage` (checking, converting, library, done),
 `progress` (`done`/`total`/`current` while converting, `message` in the library stage),
-`held-deletes` (`count`), `summary`, `jellyfin`, `version`, `error` (then exit code 1).
+`held-deletes` (`count`), `summary`, `jellyfin`, `listenbrainz` (`ok`, `user`), `version`,
+`error` (then exit code 1).
 Lines that are not JSON objects, and all of stderr, go to the Log. Unknown message types are
 ignored. Missing summary fields count as 0.
 
@@ -74,7 +78,7 @@ ignored. Missing summary fields count as 0.
 | `Sources/App.swift` | entry point, app delegate, windows, menu bar |
 | `Sources/MainView.swift`, `SummaryView.swift`, `LogView.swift` | main window |
 | `Sources/SettingsView.swift`, `AppSettings.swift`, `NoLyrics.swift` | Settings (UserDefaults, no-lyrics.txt) |
-| `Sources/Keychain.swift` | API key: generic password, service `flalac-jellyfin`, account = user |
+| `Sources/Keychain.swift` | API key: generic password, service `flalac-jellyfin`, account = user; ListenBrainz token: service `flalac-listenbrainz`, account `token` |
 | `Sources/Engine.swift`, `EngineProtocol.swift` | starting the engine, reading its output, the messages |
 | `Sources/SyncController.swift` | a sync from start to summary; the last result is kept in UserDefaults |
 | `Sources/Notifier.swift` | a notification when a sync ends while the app is in the background |

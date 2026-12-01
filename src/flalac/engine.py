@@ -6,10 +6,14 @@
                        [--max-sample-rate 44100|48000|0] [--jellyfin-music-path PATH]
                        [--confirm-deletes]
     flalac-engine test-jellyfin --jellyfin-url URL --jellyfin-user USER
+    flalac-engine test-listenbrainz
     flalac-engine version
 
-The Jellyfin API key comes from the environment (FLALAC_JELLYFIN_KEY), never the command line.
-Messages: stage, progress, held-deletes, summary, jellyfin, version, error (then exit 1).
+The Jellyfin API key comes from the environment (FLALAC_JELLYFIN_KEY), never the command line;
+so does the ListenBrainz token (FLALAC_LISTENBRAINZ_TOKEN): with it, the library's new plays
+(made on an iPod) are also sent to ListenBrainz.
+Messages: stage, progress, held-deletes, summary, jellyfin, listenbrainz, version, error (then
+exit 1).
 A summary lists the songs it changed (`songs`, and `songs` in `library`; at most 500 each,
 the rest counted in `songs_more`); the log has every one.
 stderr is free-form log text.
@@ -32,9 +36,11 @@ from .config import Settings
 from .db import Database
 from .itunes import LibraryError, sync_library
 from .jellyfin import Jellyfin, JellyfinError
+from .listenbrainz import ListenBrainz, ListenBrainzError
 from .once import OnceError, Summary, run
 
 KEY_ENV = "FLALAC_JELLYFIN_KEY"
+TOKEN_ENV = "FLALAC_LISTENBRAINZ_TOKEN"
 # Songs listed in a summary; the log has all of them (a first sync adds thousands)
 LISTED = 500
 LABELS = {
@@ -78,6 +84,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--jellyfin-url", default="")
         command.add_argument("--jellyfin-user", default="")
         command.add_argument("--jellyfin-music-path", default="/Media/Music/FLAC")
+    commands.add_parser("test-listenbrainz")
     commands.add_parser("version")
     return parser
 
@@ -99,6 +106,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         jellyfin_user=args.jellyfin_user,
         jellyfin_api_key=key,
         jellyfin_music_path=args.jellyfin_music_path,
+        listenbrainz_token=os.environ.get(TOKEN_ENV, "").strip(),
     )
 
 
@@ -159,6 +167,7 @@ def _sync(args: argparse.Namespace) -> int:
             "plays": result.plays,
             "failed": result.failed,
             "jellyfin": result.jellyfin,
+            "listenbrainz": result.listenbrainz,
             "songs": result.changes[:LISTED],
             "songs_more": max(0, len(result.changes) - LISTED),
         }
@@ -225,6 +234,20 @@ def _test_jellyfin(args: argparse.Namespace) -> int:
     return 0
 
 
+def _test_listenbrainz() -> int:
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if not token:
+        emit("error", message="ListenBrainz needs a user token.")
+        return 1
+    try:
+        user = ListenBrainz(token).user()
+    except ListenBrainzError as error:
+        emit("error", message=f"ListenBrainz: {error}")
+        return 1
+    emit("listenbrainz", ok=True, user=user)
+    return 0
+
+
 def _stop_with_children() -> None:
     """Cancel in the app sends SIGTERM: stop the conversions in flight (ffmpeg) too. The engine
     runs in its own process group, so it can signal exactly itself and its children. Files
@@ -246,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "test-jellyfin":
         return _test_jellyfin(args)
+    if args.command == "test-listenbrainz":
+        return _test_listenbrainz()
     if argv is None:  # the real program, not a test calling main() directly
         _stop_with_children()
     try:

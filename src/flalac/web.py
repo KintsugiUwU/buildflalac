@@ -27,6 +27,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import __version__
 from .jellyfin import Jellyfin
+from .listenbrainz import ListenBrainz
 from .macsync import MacSync, RequestError, parse_request
 from .runner import Runner
 from .sync import Engine
@@ -162,7 +163,12 @@ def create_app(engine: Engine, runner: Runner | None = None) -> Starlette:
     async def log(request: Request) -> HTMLResponse:
         return page("log.html", request, events=engine.db.events(500))
 
-    mac_sync = MacSync(engine.s, engine.db, Jellyfin.from_settings(engine.s))
+    mac_sync = MacSync(
+        engine.s,
+        engine.db,
+        Jellyfin.from_settings(engine.s),
+        ListenBrainz.from_settings(engine.s),
+    )
     script = Path(__file__).parent / "static" / "flalac-mac.applescript"
 
     async def mac(request: Request) -> HTMLResponse:

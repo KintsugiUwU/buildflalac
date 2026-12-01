@@ -183,6 +183,17 @@ final class SyncController: ObservableObject {
             }
             stageMessage = nil
         }
+        var token: String?
+        if settings.library != .none {
+            switch await settings.currentToken() {
+            case .key(let found):
+                token = found
+            case .missing:
+                break  // ListenBrainz is not set up
+            case .failed(let problem):
+                log.append("iPod plays are not sent to ListenBrainz: the token could not be read. \(problem)")
+            }
+        }
         let request = settings.syncRequest(jellyfin: key == nil ? nil : account, confirmDeletes: confirmDeletes)
         guard !cancelRequested else {
             finish(LastRun(finished: Date(), outcome: .cancelled))
@@ -192,7 +203,7 @@ final class SyncController: ObservableObject {
 
         let process: EngineProcess
         do {
-            process = try Engine.launch(request.arguments, key: key)
+            process = try Engine.launch(request.arguments, key: key, token: token)
         } catch {
             finish(LastRun(finished: Date(), outcome: .failed, message: error.localizedDescription))
             return
@@ -366,6 +377,69 @@ final class JellyfinTester: ObservableObject {
         }
         if run.timedOut {
             return .failed("Jellyfin did not answer in time. Check the address.")
+        }
+        if let exit = run.exit, !exit.succeeded {
+            return .failed(exit.explanation)
+        }
+        return .failed("The engine gave no answer.")
+    }
+}
+
+/// The result of the Test button in the ListenBrainz settings.
+@MainActor
+final class ListenBrainzTester: ObservableObject {
+    enum State: Equatable {
+        case idle
+        case testing
+        case passed(user: String?)
+        case failed(String)
+    }
+
+    @Published private(set) var state = State.idle
+
+    func test(_ settings: AppSettings) {
+        guard state != .testing else { return }
+        state = .testing
+        Task {
+            let token: String
+            switch await settings.currentToken() {
+            case .key(let found):
+                token = found
+            case .missing:
+                state = .failed("Enter the token.")
+                return
+            case .failed(let problem):
+                state = .failed(problem)
+                return
+            }
+            let run = await Engine.collect(EngineCommand.testListenBrainz, token: token)
+            state = Self.result(of: run)
+        }
+    }
+
+    /// Forgets the result when the token changes.
+    func reset() {
+        if state != .testing {
+            state = .idle
+        }
+    }
+
+    nonisolated static func result(of run: CollectedRun) -> State {
+        if let problem = run.launchError {
+            return .failed(problem)
+        }
+        for message in run.messages {
+            if case .listenBrainz(let check) = message {
+                return check.ok
+                    ? .passed(user: check.user)
+                    : .failed(check.message ?? "ListenBrainz did not accept the token.")
+            }
+        }
+        if let message = run.messages.compactMap(\.errorText).first {
+            return .failed(message)
+        }
+        if run.timedOut {
+            return .failed("ListenBrainz did not answer in time.")
         }
         if let exit = run.exit, !exit.succeeded {
             return .failed(exit.explanation)

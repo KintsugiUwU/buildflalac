@@ -67,6 +67,12 @@ test-jellyfin)
     say '{"type":"jellyfin","ok":true,"songs":2214,"plays":44788}'
     exit 0
     ;;
+test-listenbrainz)
+    [ -n "${FLALAC_LISTENBRAINZ_TOKEN:-}" ] || fail "ListenBrainz needs a user token."
+    sleep 1
+    say '{"type":"listenbrainz","ok":true,"user":"someone"}'
+    exit 0
+    ;;
 sync) ;;
 *) fail "Unknown command: $(json "$command")" 2 ;;
 esac

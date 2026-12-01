@@ -2,8 +2,8 @@
 
 The decisions are the ones the Mac script gets from the server (macsync.MacSync): add new songs,
 remove deleted ones, re-point renamed ones, refresh retagged ones (re-add those with a new
-cover), and merge play counts with
-Jellyfin. Here they run on the Mac itself and are applied through AppleScript, in batches.
+cover), merge play counts with Jellyfin, and send the iPod's new plays to ListenBrainz.
+Here they run on the Mac itself and are applied through AppleScript, in batches.
 iTunes is preferred when installed (for example iTunes 11.4 through Retroactive), so the
 library on the drive stays in the format every Mac of the group can open.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +20,8 @@ from pathlib import Path
 from .config import Settings
 from .db import Database
 from .jellyfin import Jellyfin
-from .macsync import MacSync, MacTrack, Request, nfc
+from .listenbrainz import ListenBrainz
+from .macsync import SENT, WAITING, MacSync, MacTrack, Request, nfc, seconds_ago
 
 ADD_BATCH = 100
 # How MacSync's notes about Jellyfin saves end
@@ -43,14 +45,21 @@ READ = """on run argv
 			set pids to persistent ID of every file track of lp
 			set counts to played count of every file track of lp
 			set locs to location of every file track of lp
+			set dates to played date of every file track of lp
 		end timeout
 	end tell
+	set base to current date
 	repeat with i from 1 to count of pids
 		set p to ""
 		try
 			set p to POSIX path of (item i of locs)
 		end try
-		set end of out to (item i of pids) & tab & (item i of counts) & tab & p
+		-- how long ago it was last played, in seconds (empty when never)
+		set ago to ""
+		try
+			set ago to (base - (item i of dates)) as text
+		end try
+		set end of out to (item i of pids) & tab & (item i of counts) & tab & ago & tab & p
 	end repeat
 	set AppleScript's text item delimiters to linefeed
 	return out as text
@@ -154,11 +163,13 @@ def _run(script: str, app: str, payload: str | None = None) -> str:
 
 def read_library(app: str) -> list[MacTrack]:
     tracks = []
+    now = time.time()
     for line in _run(READ, app).splitlines():
         parts = line.split("\t")
-        if len(parts) >= 3:
+        if len(parts) >= 4:
             plays = int(parts[1]) if parts[1].isdigit() else 0
-            tracks.append(MacTrack(parts[0], plays, nfc("\t".join(parts[2:]))))
+            played = seconds_ago(parts[2], now) if parts[2] else 0.0
+            tracks.append(MacTrack(parts[0], plays, nfc("\t".join(parts[3:])), played))
     return tracks
 
 
@@ -171,6 +182,7 @@ class LibraryResult:
     plays: int = 0
     failed: int = 0
     jellyfin: int = 0  # play counts saved in Jellyfin
+    listenbrainz: int = 0  # iPod plays sent to ListenBrainz
     notes: list[str] | None = None
     changes: list[dict] = field(default_factory=list)  # song by song, see MacSync.changes
 
@@ -194,10 +206,13 @@ def sync_library(
     """Bring the open iTunes/Music library in step with the copy in settings.target.
     `library` names the play count memory (one per library, not per Mac)."""
     app = app or app_name()
-    syncer = MacSync(settings, db, Jellyfin.from_settings(settings))
+    syncer = MacSync(
+        settings, db, Jellyfin.from_settings(settings), ListenBrainz.from_settings(settings)
+    )
     result = LibraryResult(notes=[])
     changes_by_song: dict[tuple[str, str], dict] = {}
     unsaved = ""  # "N play counts could not be saved": only the last round's is still true
+    waiting = ""  # the same for plays not sent to ListenBrainz
     for _ in range(2):  # songs added in the first round get their play counts in the second
         tracks = read_library(app)
         actions = syncer.sync(Request(library, nfc(str(settings.target)), tracks))
@@ -208,12 +223,19 @@ def sync_library(
             changes_by_song.pop((change["kind"], change["song"]), None)
             changes_by_song[(change["kind"], change["song"])] = change
         result.jellyfin += syncer.jellyfin_updated
-        # Notes of both rounds, once each; the Jellyfin total is said once at the end
-        unsaved = ""
+        result.listenbrainz += syncer.listenbrainz_sent
+        # Notes of both rounds, once each; the totals are said once at the end
+        unsaved = waiting = ""
         for note in (a.split("\t", 1)[1] for a in actions if a.startswith("info\t")):
             if note.endswith(JELLYFIN_UNSAVED):
                 unsaved = note
-            elif not note.endswith(JELLYFIN_DONE) and note not in result.notes:
+            elif WAITING in note:
+                waiting = note
+            elif (
+                not note.endswith(JELLYFIN_DONE)
+                and not note.endswith(SENT)
+                and note not in result.notes
+            ):
                 result.notes.append(note)
         for action in changes:
             field = COUNTED[action.split("\t", 1)[0]]
@@ -232,4 +254,8 @@ def sync_library(
         result.notes.append(unsaved)
     if result.jellyfin:
         result.notes.append(f"{result.jellyfin}{JELLYFIN_DONE}")
+    if waiting:
+        result.notes.append(waiting)
+    if result.listenbrainz:
+        result.notes.append(f"{result.listenbrainz}{SENT}")
     return result

@@ -3,9 +3,14 @@ import Security
 
 /// The Jellyfin API key in this Mac's login Keychain: a generic password with service
 /// "flalac-jellyfin" and the Jellyfin user as account. It is never written anywhere else.
+/// The ListenBrainz token is kept the same way, under its own service.
 enum Keychain {
     static let service = "flalac-jellyfin"
     static let label = "flalac Jellyfin API key"
+    static let listenBrainzService = "flalac-listenbrainz"
+    static let listenBrainzLabel = "flalac ListenBrainz token"
+    /// The account the ListenBrainz token is saved under (there is one token per Mac user).
+    static let listenBrainzAccount = "token"
 
     struct Failure: Error, Equatable {
         var status: OSStatus
@@ -17,8 +22,8 @@ enum Keychain {
     }
 
     /// The key saved for `account`, or nil when there is none.
-    static func key(for account: String) throws -> String? {
-        var query = baseQuery(account)
+    static func key(for account: String, service: String = Keychain.service) throws -> String? {
+        var query = baseQuery(account, service: service)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -35,14 +40,16 @@ enum Keychain {
     }
 
     /// Saves the key for `account`, replacing the one saved before.
-    static func setKey(_ key: String, for account: String) throws {
+    static func setKey(_ key: String, for account: String, service: String = Keychain.service,
+                       label: String = Keychain.label) throws {
         let data = Data(key.utf8)
-        let update = SecItemUpdate(baseQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let update = SecItemUpdate(baseQuery(account, service: service) as CFDictionary,
+                                   [kSecValueData as String: data] as CFDictionary)
         switch update {
         case errSecSuccess:
             return
         case errSecItemNotFound:
-            var item = baseQuery(account)
+            var item = baseQuery(account, service: service)
             item[kSecAttrLabel as String] = label
             item[kSecValueData as String] = data
             let status = SecItemAdd(item as CFDictionary, nil)
@@ -54,14 +61,14 @@ enum Keychain {
         }
     }
 
-    static func deleteKey(for account: String) throws {
-        let status = SecItemDelete(baseQuery(account) as CFDictionary)
+    static func deleteKey(for account: String, service: String = Keychain.service) throws {
+        let status = SecItemDelete(baseQuery(account, service: service) as CFDictionary)
         if status != errSecSuccess, status != errSecItemNotFound {
             throw Failure(status: status)
         }
     }
 
-    private static func baseQuery(_ account: String) -> [String: Any] {
+    private static func baseQuery(_ account: String, service: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

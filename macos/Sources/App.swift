@@ -21,6 +21,7 @@ enum FlalacMain {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let settings = AppSettings()
     let tester = JellyfinTester()
+    let listenBrainzTester = ListenBrainzTester()
     let noLyrics = NoLyricsList()
     let updater = Updater()
     lazy var controller = SyncController(settings: settings)
@@ -78,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         settings.saveKey()
+        settings.saveToken()
     }
 
     // MARK: - Windows
@@ -108,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let view = SettingsView(
                 settings: settings,
                 tester: tester,
+                listenBrainzTester: listenBrainzTester,
                 noLyrics: noLyrics,
                 chooseFolder: { [weak self] kind in self?.chooseFolder(kind) },
                 addSongsWithoutLyrics: { [weak self] in self?.addSongsWithoutLyrics() }
@@ -122,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             settingsWindow = window
         }
         settings.loadKey()
+        settings.loadToken()
         noLyrics.load(stateFolder: settings.stateFolderURL)
         settingsWindow?.makeKeyAndOrderFront(sender)
         NSApp.activate(ignoringOtherApps: true)
@@ -130,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === settingsWindow {
             settings.saveKey()
+            settings.saveToken()
         }
     }
 

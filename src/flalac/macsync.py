@@ -8,6 +8,8 @@ Request (UTF-8 text, tab-separated):
     mac   <name>
     root  <the mirror folder as this Mac sees it>
     track <persistent ID> <play count> <POSIX path, empty when the file is missing>
+or, from newer scripts, with how long ago the song was last played (seconds, empty if never):
+    track <persistent ID> <play count> <seconds ago> <POSIX path>
 Answer, one action per line:
     add <path> | remove <id> | move <id> <path> | refresh <id> | plays <id> <count>
     | readd <id> <path> <count> | info <text>
@@ -23,17 +25,25 @@ passed on. Tracks Jellyfin does not know are remembered too (unpaired), so a ren
 still followed. The memory is saved before Jellyfin is updated; a failed update is remembered with
 Jellyfin's old count, so it is retried. A play can be missed after an interruption, never
 counted twice.
+
+Plays new on the Mac side (made on an iPod, which syncs through this library) also go to
+ListenBrainz when a token is set: queued in the same transaction as the memory, then sent;
+what could not be sent is sent on a later sync. Jellyfin's own plays are left to Jellyfin's
+ListenBrainz plugin.
 """
 
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 
 from .config import Settings
 from .db import UNPAIRED, Database, MacMemory, Track
 from .jellyfin import Jellyfin, JellyfinError
+from .listenbrainz import BATCH, ListenBrainz, ListenBrainzError, describe, play_times
 from .sync import song_name
 
 
@@ -42,6 +52,7 @@ class MacTrack:
     pid: str
     plays: int
     path: str
+    played: float = 0.0  # when last played (Unix time), 0 when never or not known
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +60,11 @@ class Request:
     mac: str
     root: str
     tracks: list[MacTrack]
+
+
+# How the notes about ListenBrainz read (the Mac app adds up the rounds of a sync)
+SENT = " plays sent to ListenBrainz"
+WAITING = " plays not sent to ListenBrainz yet; sent on the next sync"
 
 
 class RequestError(ValueError):
@@ -59,8 +75,21 @@ def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+AGO = re.compile(r"[0-9.,Ee+-]*")
+
+
+def seconds_ago(text: str, now: float) -> float:
+    """ "how long ago" as AppleScript wrote it (it may write 1.2E+9, or a decimal comma)."""
+    try:
+        ago = float(text.replace(",", "."))
+    except ValueError:
+        return 0.0
+    return now - ago if ago >= 0 else 0.0
+
+
 def parse_request(text: str) -> Request:
     mac, root, tracks = "", "", []
+    now = time.time()
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         parts = line.split("\t")
         if parts[0] == "mac" and len(parts) > 1:
@@ -72,23 +101,37 @@ def parse_request(text: str) -> Request:
                 plays = int(parts[2] or 0)
             except ValueError:
                 plays = 0
-            tracks.append(MacTrack(parts[1], plays, nfc("\t".join(parts[3:]))))
+            played = 0.0
+            # Newer scripts put "seconds ago" before the path, which starts with "/" or is empty
+            if len(parts) >= 5 and not parts[3].startswith("/") and AGO.fullmatch(parts[3]):
+                played = seconds_ago(parts[3], now) if parts[3] else 0.0
+                parts = parts[:3] + parts[4:]
+            tracks.append(MacTrack(parts[1], plays, nfc("\t".join(parts[3:])), played))
     if not mac or not root:
         raise RequestError("the request needs a 'mac' and a 'root' line")
     return Request(mac, root, tracks)
 
 
 class MacSync:
-    def __init__(self, settings: Settings, db: Database, jellyfin: Jellyfin | None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        jellyfin: Jellyfin | None,
+        listenbrainz: ListenBrainz | None = None,
+    ) -> None:
         self.s = settings
         self.db = db
         self.jellyfin = jellyfin
+        self.listenbrainz = listenbrainz
         # What the last sync changed, song by song, for the summary and the log:
         # {"kind": added|removed|moved|refreshed|readded|plays, "song", and for plays
         # "music" and "jellyfin" (the counts before; "jellyfin" absent without Jellyfin) and
         # "plays" (the count both sides have now)}
         self.changes: list[dict] = []
         self.jellyfin_updated = 0
+        self.listenbrainz_sent = 0
+        self.listenbrainz_waiting = 0  # plays that could not be sent yet
 
     def sync(self, request: Request) -> list[str]:
         root = request.root
@@ -103,6 +146,7 @@ class MacSync:
                 by_identity[track.identity] = track
         memory = self.db.mac_memory(request.mac)
         last_sync = self.db.mac_last_sync(request.mac)
+        now = time.time()
         jelly, info = {}, []
         if self.jellyfin is not None:
             try:
@@ -117,6 +161,7 @@ class MacSync:
         seen: set[str] = set()
         new_memory: dict[str, MacMemory] = {}
         jelly_updates: list[tuple[str, str, int, int]] = []  # pid, item id, old, new
+        heard: list[tuple[Track, int, float]] = []  # new plays on the Mac side, for ListenBrainz
         for mac_track in request.tracks:
             inside = mac_track.path.startswith(root + "/")
             if mac_track.path and not inside:
@@ -159,14 +204,20 @@ class MacSync:
             if remembered and remembered.identity != track.identity:
                 remembered = None
             music = mac_track.plays
+            new_here = max(0, music - remembered.last_music) if remembered else 0
             if item is None:
                 if readd:
                     actions.append(f"readd\t{mac_track.pid}\t{root}/{rel}\t{music}")
                 elif remembered and remembered.last_jelly != UNPAIRED:
                     new_memory[mac_track.pid] = remembered  # paired; Jellyfin may just be down
+                    new_here = 0  # still counted from the remembered count next time
                 else:
                     new_memory[mac_track.pid] = MacMemory(track.identity, music, music, UNPAIRED)
+                if new_here:
+                    heard.append((track, new_here, mac_track.played))
                 continue
+            if new_here:
+                heard.append((track, new_here, mac_track.played))
             if remembered is None or remembered.last_jelly == UNPAIRED:
                 agreed = max(music, item.plays)
             else:
@@ -194,7 +245,8 @@ class MacSync:
             actions.append(f"add\t{root}/{rel}")
             changes.append({"kind": "added", "song": song_name(mirrored[rel].rel)})
 
-        self.db.save_mac_sync(request.mac, new_memory, time.time())
+        listens = self._listens(heard, last_sync, now) if self.listenbrainz else []
+        self.db.save_mac_sync(request.mac, new_memory, now, listens)
         failed = 0
         for pid, item_id, old, new in jelly_updates:
             try:
@@ -212,12 +264,54 @@ class MacSync:
             info.append(f"{failed} Jellyfin play counts could not be saved; retried next time")
         if jelly_updates:
             info.append(f"{len(jelly_updates) - failed} play counts updated in Jellyfin")
+        info += self._send_listens()
         self.changes = changes
         self.jellyfin_updated = len(jelly_updates) - failed
         self.db.event(
             "mac-sync",
             None,
             f"{request.mac}: {len(request.tracks)} tracks, {len(actions)} changes, "
-            f"{len(jelly_updates) - failed} Jellyfin updates",
+            f"{len(jelly_updates) - failed} Jellyfin updates, "
+            f"{self.listenbrainz_sent} plays sent to ListenBrainz",
         )
         return actions + [f"info\t{text}" for text in info]
+
+    def _listens(self, heard: list[tuple[Track, int, float]], since: float, now: float) -> list:
+        """The new Mac-side plays as ListenBrainz listens, read from the songs' tags."""
+        listens = []
+        for track, count, played in heard:
+            path = self.s.source / track.rel
+            if not path.exists() and track.target_rel:
+                path = Path(self.s.target) / track.target_rel
+            found = describe(path)
+            if found is None:
+                self.db.event("listenbrainz", track.rel, "no artist or title: plays not sent")
+                continue
+            metadata, seconds = found
+            for when in play_times(count, played, since, now, seconds):
+                listens.append({"listened_at": when, "track_metadata": metadata})
+        return listens
+
+    def _send_listens(self) -> list[str]:
+        """Sends every queued play, in batches; a batch that fails waits for the next sync."""
+        self.listenbrainz_sent = self.listenbrainz_waiting = 0
+        if self.listenbrainz is None:
+            return []
+        pending = self.db.pending_listens()
+        problem = ""
+        for start in range(0, len(pending), BATCH):
+            batch = pending[start : start + BATCH]
+            try:
+                self.listenbrainz.submit([listen for _, listen in batch])
+            except ListenBrainzError as error:
+                problem = str(error)
+                self.listenbrainz_waiting = len(pending) - start
+                break
+            self.db.listens_sent([i for i, _ in batch])
+            self.listenbrainz_sent += len(batch)
+        notes = []
+        if self.listenbrainz_sent:
+            notes.append(f"{self.listenbrainz_sent}{SENT}")
+        if self.listenbrainz_waiting:
+            notes.append(f"{self.listenbrainz_waiting}{WAITING} ({problem})")
+        return notes

@@ -129,6 +129,10 @@ struct SyncRequest: Equatable, Sendable {
 enum EngineCommand {
     /// The environment variable that carries the Jellyfin API key. Never an argument.
     static let keyVariable = "FLALAC_JELLYFIN_KEY"
+    /// The environment variable that carries the ListenBrainz token. Never an argument.
+    static let tokenVariable = "FLALAC_LISTENBRAINZ_TOKEN"
+
+    static let testListenBrainz = ["test-listenbrainz"]
 
     static let version = ["version"]
 
@@ -199,18 +203,20 @@ struct LibrarySummary: Codable, Equatable, Sendable {
     var failed = 0
     /// Play counts saved in Jellyfin.
     var jellyfin = 0
+    /// iPod plays sent to ListenBrainz.
+    var listenbrainz = 0
     /// The changes song by song (at most 500; `songsMore` counts the rest).
     var songs: [SongChange] = []
     var songsMore = 0
 
     enum CodingKeys: String, CodingKey {
-        case app, added, removed, moved, refreshed, plays, failed, jellyfin, songs
+        case app, added, removed, moved, refreshed, plays, failed, jellyfin, listenbrainz, songs
         case songsMore = "songs_more"
     }
 
     init(app: String, added: Int = 0, removed: Int = 0, moved: Int = 0, refreshed: Int = 0,
-         plays: Int = 0, failed: Int = 0, jellyfin: Int = 0, songs: [SongChange] = [],
-         songsMore: Int = 0) {
+         plays: Int = 0, failed: Int = 0, jellyfin: Int = 0, listenbrainz: Int = 0,
+         songs: [SongChange] = [], songsMore: Int = 0) {
         self.app = app
         self.added = added
         self.removed = removed
@@ -219,6 +225,7 @@ struct LibrarySummary: Codable, Equatable, Sendable {
         self.plays = plays
         self.failed = failed
         self.jellyfin = jellyfin
+        self.listenbrainz = listenbrainz
         self.songs = songs
         self.songsMore = songsMore
     }
@@ -234,13 +241,14 @@ struct LibrarySummary: Codable, Equatable, Sendable {
         plays = try values.decodeIfPresent(Int.self, forKey: .plays) ?? 0
         failed = try values.decodeIfPresent(Int.self, forKey: .failed) ?? 0
         jellyfin = try values.decodeIfPresent(Int.self, forKey: .jellyfin) ?? 0
+        listenbrainz = try values.decodeIfPresent(Int.self, forKey: .listenbrainz) ?? 0
         songs = try values.decodeIfPresent([SongChange].self, forKey: .songs) ?? []
         songsMore = try values.decodeIfPresent(Int.self, forKey: .songsMore) ?? 0
     }
 
     var changedNothing: Bool {
         added == 0 && removed == 0 && moved == 0 && refreshed == 0 && plays == 0 && failed == 0
-            && jellyfin == 0
+            && jellyfin == 0 && listenbrainz == 0
     }
 }
 
@@ -327,6 +335,7 @@ struct SyncSummary: Codable, Equatable, Sendable {
                 second.refreshed += first.refreshed
                 second.plays += first.plays
                 second.jellyfin += first.jellyfin
+                second.listenbrainz += first.listenbrainz
                 second.songs = first.songs + second.songs
                 second.songsMore += first.songsMore
                 result.library = second
@@ -351,12 +360,20 @@ struct JellyfinCheck: Equatable, Sendable {
     var message: String?
 }
 
+/// `{"type":"listenbrainz",…}`, the answer to test-listenbrainz.
+struct ListenBrainzCheck: Equatable, Sendable {
+    var ok: Bool
+    var user: String?
+    var message: String?
+}
+
 enum EngineMessage: Equatable, Sendable {
     case stage(String)
     case progress(EngineProgress)
     case heldDeletes(Int)
     case summary(SyncSummary)
     case jellyfin(JellyfinCheck)
+    case listenBrainz(ListenBrainzCheck)
     case version(String)
     case error(String)
     /// A JSON object with a type this app does not know (a newer engine); ignored.
@@ -399,6 +416,12 @@ enum EngineMessage: Equatable, Sendable {
                 plays: envelope.plays,
                 message: envelope.message
             ))
+        case "listenbrainz":
+            return .listenBrainz(ListenBrainzCheck(
+                ok: envelope.ok ?? false,
+                user: envelope.user,
+                message: envelope.message
+            ))
         case "version":
             return .version(envelope.version ?? "")
         case "error":
@@ -423,9 +446,10 @@ enum EngineMessage: Equatable, Sendable {
         var songs: Int?
         var plays: Int?
         var version: String?
+        var user: String?
 
         enum CodingKeys: String, CodingKey {
-            case type, stage, done, total, current, message, count, ok, songs, plays, version
+            case type, stage, done, total, current, message, count, ok, songs, plays, version, user
         }
 
         init(from decoder: Decoder) throws {
@@ -441,6 +465,7 @@ enum EngineMessage: Equatable, Sendable {
             songs = try? values.decodeIfPresent(Int.self, forKey: .songs)
             plays = try? values.decodeIfPresent(Int.self, forKey: .plays)
             version = try? values.decodeIfPresent(String.self, forKey: .version)
+            user = try? values.decodeIfPresent(String.self, forKey: .user)
         }
     }
 }

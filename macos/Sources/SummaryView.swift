@@ -107,6 +107,7 @@ struct SummaryView: View {
                     ("Refreshed", library.refreshed),
                     ("Play counts set", library.plays),
                     ("Saved in Jellyfin", library.jellyfin),
+                    ("Sent to ListenBrainz", library.listenbrainz),
                 ])
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -134,9 +135,10 @@ struct SummaryView: View {
         }
     }
 
-    /// Engine notes like "2 play counts updated in Jellyfin" read as done changes.
+    /// Engine notes like "2 play counts updated in Jellyfin" or "3 plays sent to
+    /// ListenBrainz" read as done changes (the counts above say it).
     static func isDone(_ note: String) -> Bool {
-        note.contains(" updated in ")
+        note.contains(" updated in ") || note.hasSuffix(" sent to ListenBrainz")
     }
 
     private func problems(_ summary: SyncSummary) -> [String] {

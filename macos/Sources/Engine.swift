@@ -17,15 +17,21 @@ enum Engine {
         return resources?.appendingPathComponent("engine/flalac-engine")
     }
 
-    /// The app's environment for the engine, with the API key (or without any inherited one).
+    /// The app's environment for the engine, with the API key and the ListenBrainz token (or
+    /// without any inherited ones).
     static func environment(
         key: String?,
+        token: String? = nil,
         base: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
         var environment = base
         environment[EngineCommand.keyVariable] = nil
+        environment[EngineCommand.tokenVariable] = nil
         if let key, !key.isEmpty {
             environment[EngineCommand.keyVariable] = key
+        }
+        if let token, !token.isEmpty {
+            environment[EngineCommand.tokenVariable] = token
         }
         // The engine is a Python program: line-by-line output, UTF-8 whatever the locale.
         environment["PYTHONUNBUFFERED"] = "1"
@@ -34,7 +40,7 @@ enum Engine {
     }
 
     /// Starts the engine, or explains why it cannot be started.
-    static func launch(_ arguments: [String], key: String?) throws -> EngineProcess {
+    static func launch(_ arguments: [String], key: String?, token: String? = nil) throws -> EngineProcess {
         guard let url = executableURL() else {
             throw EngineLaunchError(message: "Flalac could not find its engine.")
         }
@@ -46,14 +52,16 @@ enum Engine {
         guard FileManager.default.isExecutableFile(atPath: path) else {
             throw EngineLaunchError(message: "The engine at \(path) cannot be run.")
         }
-        return try EngineProcess(executable: url, arguments: arguments, environment: environment(key: key))
+        return try EngineProcess(executable: url, arguments: arguments,
+                                 environment: environment(key: key, token: token))
     }
 
     /// Runs a short command (version, test-jellyfin) to the end and collects what it said.
-    static func collect(_ arguments: [String], key: String? = nil, timeout: TimeInterval = 60) async -> CollectedRun {
+    static func collect(_ arguments: [String], key: String? = nil, token: String? = nil,
+                        timeout: TimeInterval = 60) async -> CollectedRun {
         let process: EngineProcess
         do {
-            process = try launch(arguments, key: key)
+            process = try launch(arguments, key: key, token: token)
         } catch {
             return CollectedRun(launchError: error.localizedDescription)
         }

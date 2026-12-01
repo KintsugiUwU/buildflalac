@@ -48,6 +48,7 @@ Tip: start once with `DRY_RUN=true`. The log then lists everything flalac *would
 | `JELLYFIN_API_KEY` | | An API key (Jellyfin Dashboard → API Keys) |
 | `JELLYFIN_USER` | | The Jellyfin user whose play counts are synced |
 | `JELLYFIN_MUSIC_PATH` | `/Media/Music/FLAC` | The source folder as Jellyfin sees it |
+| `LISTENBRAINZ_TOKEN` | | A ListenBrainz user token: the plays Macs bring from an iPod are also sent there |
 | `WORKERS` | half the CPUs (1–4) | songs converted in parallel |
 | `RESCAN_MINUTES` | `30` | full rescan interval, on top of watching for changes; `0` turns it off |
 | `SETTLE_SECONDS` | `10` | wait until a file stopped changing (taggers write in steps) |
@@ -96,8 +97,9 @@ Needs `ffmpeg` on the PATH. Design rules for the UI are in [DESIGN.md](DESIGN.md
 
 **Flalac** is a native macOS app (SwiftUI, Apple Silicon, macOS 11+) built on the same engine:
 choose the FLAC folder and the ALAC folder (for example on an external drive), press **Sync**,
-and it converts what changed, keeps the iTunes or Music library in step and syncs play counts
-with Jellyfin. Settings (⌘,) cover Jellyfin (the API key is kept in the Keychain), lyrics, songs
+and it converts what changed, keeps the iTunes or Music library in step, syncs play counts
+with Jellyfin and sends the iPod's new plays to ListenBrainz. Settings (⌘,) cover Jellyfin (the
+API key is kept in the Keychain), ListenBrainz (the token too), lyrics, songs
 that must not get lyrics, and ALAC quality. After a sync, Details lists every song it converted,
 retagged, renamed or removed, the songs added to or changed in the library, and each play count
 with its value before and after, in Music and in Jellyfin. On holidays and on the first day of each season the window is
@@ -115,6 +117,19 @@ follows renamed ones without losing their plays, refreshes retagged ones and, wi
 an application. Every decision is made by flalac (`/api/mac-sync`); play counts keep a memory
 per Mac and song, add new plays from both sides, never pass on decreases and never count a
 play twice. Any number of Macs can use it.
+
+## ListenBrainz
+
+Plays made in Jellyfin reach ListenBrainz through Jellyfin's ListenBrainz plugin. Plays made on
+an iPod only reach Jellyfin as a higher play count, which the plugin never sees, so flalac sends
+them itself when a token is set (`LISTENBRAINZ_TOKEN`, or ListenBrainz in the Mac app's
+Settings): at each sync, the plays new on the Mac side of each song go to ListenBrainz as
+imported listens, with the song's names and MusicBrainz IDs from its tags. Plays already counted
+before the token was set are not sent. iTunes keeps only the date of a song's last play, so when
+a song was played several times between two syncs only the newest play has its real time; the
+others are placed one song length before it, or spread evenly back to the previous sync. Plays
+are queued in the same transaction as the play count memory and sent afterwards; what
+ListenBrainz does not take is sent at the next sync.
 
 ## Releases
 

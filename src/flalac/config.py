@@ -60,6 +60,7 @@ class Settings:
     jellyfin_api_key: str = ""
     jellyfin_user: str = ""
     jellyfin_music_path: str = "/Media/Music/FLAC"  # the source folder as Jellyfin sees it
+    listenbrainz_token: str = ""  # Mac (iPod) plays also go to ListenBrainz; off when empty
     delete_guard_percent: int = 5
     auth_token: str = ""
     dry_run: bool = False
@@ -91,6 +92,7 @@ class Settings:
             jellyfin_api_key=env.get("JELLYFIN_API_KEY", "").strip(),
             jellyfin_user=env.get("JELLYFIN_USER", "").strip(),
             jellyfin_music_path=env.get("JELLYFIN_MUSIC_PATH", "/Media/Music/FLAC").strip(),
+            listenbrainz_token=env.get("LISTENBRAINZ_TOKEN", "").strip(),
             host=env.get("HOST", "0.0.0.0"),
             port=_int(env, "PORT", 8090, 1),
         )

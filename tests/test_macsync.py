@@ -7,10 +7,12 @@ import unicodedata
 from pathlib import Path
 
 import pytest
+from conftest import make_flac
 
 from flalac.config import Settings
 from flalac.db import Database, Track
 from flalac.jellyfin import Item, JellyfinError
+from flalac.listenbrainz import ListenBrainzError
 from flalac.macsync import MacSync, parse_request
 
 ROOT = "/Volumes/Music/ALAC"
@@ -276,7 +278,8 @@ class FakeMusic:
         from flalac import itunes
 
         if script is itunes.READ:
-            return "\n".join(f"{pid}\t{n}\t{p}" for pid, (p, n) in self.tracks.items())
+            # pid, plays, seconds since last played (never), path
+            return "\n".join(f"{pid}\t{n}\t\t{p}" for pid, (p, n) in self.tracks.items())
         if script is itunes.ADD:
             for path in filter(None, (payload or "").split("\n")):
                 self.tracks[f"N{self.next}"] = (path, 0)
@@ -347,3 +350,132 @@ def test_a_jellyfin_save_retried_in_the_second_round_is_listed_once(db, monkeypa
     assert len(one) == 1 and not one[0].get("jellyfin_failed")
     assert jelly.counts["A/One.flac"] == 5
     assert result.notes == ["1 play counts updated in Jellyfin"]
+
+
+# ListenBrainz ------------------------------------------------------------------------------
+
+
+class FakeListenBrainz:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.fail = False
+
+    def submit(self, listens: list[dict]) -> None:
+        if self.fail:
+            raise ListenBrainzError("down")
+        self.sent += listens
+
+
+def tagged(db: Database, tmp_path: Path, name: str, identity: str, **tags: str) -> Settings:
+    """A mirrored song whose source file has real tags; settings pointing at it."""
+    mirror(db, name, identity)
+    make_flac(
+        tmp_path / "src" / "A" / f"{name}.flac",
+        seconds=2.0,
+        picture=False,
+        tags={"TITLE": name, "ARTIST": "Flume", "ALBUM": "Skin", **tags},
+    )
+    return Settings(source=tmp_path / "src", target=tmp_path / "out")
+
+
+def lb_run(db, settings, jellyfin, lb, text: str) -> MacSync:
+    syncer = MacSync(settings, db, jellyfin, lb)
+    syncer.actions = syncer.sync(parse_request(text))
+    return syncer
+
+
+def dated(*tracks: tuple[str, int, str, str]) -> str:
+    """A request from a newer script: pid, plays, seconds ago, path."""
+    lines = ["mac\tMacBook", f"root\t{ROOT}/"]
+    lines += [f"track\t{pid}\t{plays}\t{ago}\t{path}" for pid, plays, ago, path in tracks]
+    return "\n".join(lines)
+
+
+RECORDING = "8f3b1c2d-1111-4222-8333-944455556666"
+
+
+def test_new_ipod_plays_go_to_listenbrainz_with_their_tags(db, tmp_path):
+    settings = tagged(db, tmp_path, "Say It", "i1", MUSICBRAINZ_TRACKID=RECORDING)
+    jelly, lb = FakeJellyfin({"A/Say It.flac": 2}), FakeListenBrainz()
+    lb_run(db, settings, jelly, lb, dated(("P1", 2, "", f"{ROOT}/A/Say It.m4a")))
+    assert lb.sent == []  # the first pairing sends no history
+    db.save_mac_sync("MacBook", db.mac_memory("MacBook"), time.time() - 3600)  # an hour ago
+    syncer = lb_run(db, settings, jelly, lb, dated(("P1", 5, "600", f"{ROOT}/A/Say It.m4a")))
+    assert len(lb.sent) == 3
+    assert syncer.listenbrainz_sent == 3
+    metadata = lb.sent[0]["track_metadata"]
+    assert metadata["artist_name"] == "Flume"
+    assert metadata["track_name"] == "Say It"
+    assert metadata["release_name"] == "Skin"
+    assert metadata["additional_info"]["recording_mbid"] == RECORDING
+    assert metadata["additional_info"]["media_player"] == "iPod"
+    times = [listen["listened_at"] for listen in lb.sent]
+    assert abs(times[0] - (time.time() - 600)) < 5  # the newest has its real time
+    assert times == sorted(times, reverse=True) and len(set(times)) == 3
+    assert jelly.counts["A/Say It.flac"] == 5
+    assert "info\t3 plays sent to ListenBrainz" in syncer.actions
+
+
+def test_jellyfin_plays_are_not_sent_and_nothing_is_sent_twice(db, tmp_path):
+    settings = tagged(db, tmp_path, "One", "i1")
+    jelly, lb = FakeJellyfin({"A/One.flac": 1}), FakeListenBrainz()
+    lb_run(db, settings, jelly, lb, dated(("P1", 1, "", f"{ROOT}/A/One.m4a")))
+    jelly.counts["A/One.flac"] = 4  # 3 plays in Jellyfin: its plugin sends those
+    lb_run(db, settings, jelly, lb, dated(("P1", 1, "", f"{ROOT}/A/One.m4a")))
+    assert lb.sent == []
+    lb_run(db, settings, jelly, lb, dated(("P1", 4, "", f"{ROOT}/A/One.m4a")))  # Music synced
+    assert lb.sent == []
+
+
+def test_plays_wait_while_listenbrainz_is_down(db, tmp_path):
+    settings = tagged(db, tmp_path, "One", "i1")
+    jelly, lb = FakeJellyfin({"A/One.flac": 0}), FakeListenBrainz()
+    lb_run(db, settings, jelly, lb, dated(("P1", 0, "", f"{ROOT}/A/One.m4a")))
+    lb.fail = True
+    syncer = lb_run(db, settings, jelly, lb, dated(("P1", 2, "60", f"{ROOT}/A/One.m4a")))
+    assert syncer.listenbrainz_waiting == 2
+    assert any("not sent to ListenBrainz yet" in a for a in syncer.actions)
+    lb.fail = False
+    syncer = lb_run(db, settings, jelly, lb, dated(("P1", 2, "60", f"{ROOT}/A/One.m4a")))
+    assert len(lb.sent) == 2 and syncer.listenbrainz_sent == 2
+    lb_run(db, settings, jelly, lb, dated(("P1", 2, "60", f"{ROOT}/A/One.m4a")))
+    assert len(lb.sent) == 2
+
+
+def test_plays_wait_for_jellyfin_when_it_is_down(db, tmp_path):
+    settings = tagged(db, tmp_path, "One", "i1")
+    jelly, lb = FakeJellyfin({"A/One.flac": 0}), FakeListenBrainz()
+    lb_run(db, settings, jelly, lb, dated(("P1", 0, "", f"{ROOT}/A/One.m4a")))
+    lb_run(db, settings, FakeJellyfin({}), lb, dated(("P1", 1, "", f"{ROOT}/A/One.m4a")))
+    assert lb.sent == []  # Jellyfin didn't answer: the play stays to be counted
+    lb_run(db, settings, jelly, lb, dated(("P1", 1, "", f"{ROOT}/A/One.m4a")))
+    assert len(lb.sent) == 1
+
+
+def test_without_a_token_nothing_is_queued(db, tmp_path):
+    settings = tagged(db, tmp_path, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 0})
+    lb_run(db, settings, jelly, None, dated(("P1", 0, "", f"{ROOT}/A/One.m4a")))
+    lb_run(db, settings, jelly, None, dated(("P1", 3, "", f"{ROOT}/A/One.m4a")))
+    assert db.pending_listens() == []
+
+
+def test_old_and_new_request_lines_both_parse():
+    now = time.time()
+    old = parse_request("mac\tM\nroot\t/r\ntrack\tP1\t3\t/r/A/x.m4a\ntrack\tP2\t1\t")
+    assert [(t.pid, t.plays, t.path, t.played) for t in old.tracks] == [
+        ("P1", 3, "/r/A/x.m4a", 0.0),
+        ("P2", 1, "", 0.0),
+    ]
+    new = parse_request(
+        "mac\tM\nroot\t/r\ntrack\tP1\t3\t120\t/r/A/x.m4a\ntrack\tP2\t0\t\t\n"
+        "track\tP3\t1\t5,4E+8\t/r/A/y.m4a"
+    )
+    assert [(t.pid, t.path) for t in new.tracks] == [
+        ("P1", "/r/A/x.m4a"),
+        ("P2", ""),
+        ("P3", "/r/A/y.m4a"),
+    ]
+    assert abs(new.tracks[0].played - (now - 120)) < 5
+    assert new.tracks[1].played == 0.0
+    assert abs(new.tracks[2].played - (now - 5.4e8)) < 5

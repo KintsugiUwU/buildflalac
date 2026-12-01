@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -52,6 +53,11 @@ CREATE TABLE IF NOT EXISTS mac_tracks (   -- play count memory per Mac library a
     last_music INTEGER NOT NULL,   -- the Mac's count when last synced
     last_jelly INTEGER NOT NULL,   -- Jellyfin's count when last synced
     PRIMARY KEY (mac, pid)
+);
+CREATE TABLE IF NOT EXISTS listens (      -- plays waiting to be sent to ListenBrainz
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mac TEXT NOT NULL,
+    payload TEXT NOT NULL          -- one listen as ListenBrainz takes it (JSON)
 );
 """
 
@@ -220,10 +226,22 @@ class Database:
             row = self._conn.execute("SELECT last_sync FROM macs WHERE name=?", (mac,)).fetchone()
         return float(row["last_sync"]) if row else 0.0
 
-    def save_mac_sync(self, mac: str, memory: dict[str, MacMemory], when: float) -> None:
+    def save_mac_sync(
+        self,
+        mac: str,
+        memory: dict[str, MacMemory],
+        when: float,
+        listens: list[dict] | None = None,
+    ) -> None:
+        """Saves the play count memory, and with it the plays to send to ListenBrainz: both or
+        neither, so a play is never queued twice nor lost."""
         with self._lock:
             self._conn.execute("BEGIN")
             try:
+                self._conn.executemany(
+                    "INSERT INTO listens (mac, payload) VALUES (?,?)",
+                    [(mac, json.dumps(listen, ensure_ascii=False)) for listen in listens or []],
+                )
                 self._conn.execute("DELETE FROM mac_tracks WHERE mac=?", (mac,))
                 self._conn.executemany(
                     "INSERT INTO mac_tracks VALUES (?,?,?,?,?,?)",
@@ -237,6 +255,15 @@ class Database:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+
+    def pending_listens(self) -> list[tuple[int, dict]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT id, payload FROM listens ORDER BY id").fetchall()
+        return [(row["id"], json.loads(row["payload"])) for row in rows]
+
+    def listens_sent(self, ids: list[int]) -> None:
+        with self._lock:
+            self._conn.executemany("DELETE FROM listens WHERE id=?", [(i,) for i in ids])
 
     # events ------------------------------------------------------------
     def event(self, kind: str, rel: str | None = None, detail: str = "") -> None:

@@ -32,13 +32,13 @@ on run
 	set notes to {}
 	repeat with pass from 1 to 2
 		try
-			set {pids, counts, locs} to readLibrary(appName)
+			set {pids, counts, locs, dates} to readLibrary(appName)
 		on error message
 			display dialog "Could not read the " & appName & " library:" & return & message buttons {"OK"} default button 1 with icon stop
 			return
 		end try
 		try
-			set reply to askServer(root, pids, counts, locs)
+			set reply to askServer(root, pids, counts, locs, dates)
 		on error message
 			display dialog "Could not reach flalac at " & serverURL & ":" & return & message buttons {"OK"} default button 1 with icon stop
 			return
@@ -76,24 +76,31 @@ on readLibrary(appName)
 	with timeout of 600 seconds
 		set lp to library playlist 1
 		-- An empty library has no file tracks to ask about; Music answers that with an error
-		if (count of file tracks of lp) is 0 then return {{}, {}, {}}
+		if (count of file tracks of lp) is 0 then return {{}, {}, {}, {}}
 		set pids to persistent ID of every file track of lp
 		set counts to played count of every file track of lp
 		set locs to location of every file track of lp
+		set dates to played date of every file track of lp
 	end timeout
 end tell
-return {pids, counts, locs}"
+return {pids, counts, locs, dates}"
 	return run script code
 end readLibrary
 
-on askServer(root, pids, counts, locs)
+on askServer(root, pids, counts, locs, dates)
 	set out to {"mac" & tab & (computer name of (system info)), "root" & tab & root}
+	set base to current date
 	repeat with i from 1 to count of pids
 		set p to ""
 		try
 			set p to POSIX path of (item i of locs)
 		end try
-		set end of out to "track" & tab & (item i of pids) & tab & (item i of counts) & tab & p
+		-- how long ago it was last played, in seconds (empty when never)
+		set ago to ""
+		try
+			set ago to (base - (item i of dates)) as text
+		end try
+		set end of out to "track" & tab & (item i of pids) & tab & (item i of counts) & tab & ago & tab & p
 	end repeat
 	set AppleScript's text item delimiters to (ASCII character 10)
 	set body to out as text
