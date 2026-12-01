@@ -260,7 +260,7 @@ final class SyncController: ObservableObject {
         case .error(let text):
             report.error = text
             log.append("Error: \(text)")
-        case .version, .jellyfin:
+        case .version, .jellyfin, .listenBrainz:
             break
         case .unknown(let type):
             log.append("(A message of type \"\(type)\" was ignored.)")
