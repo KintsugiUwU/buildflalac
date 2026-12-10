@@ -102,7 +102,8 @@ with Jellyfin and sends the iPod's new plays to ListenBrainz. Settings (⌘,) co
 API key is kept in the Keychain), ListenBrainz (the token too), lyrics, songs
 that must not get lyrics, and ALAC quality. After a sync, Details lists every song it converted,
 retagged, renamed or removed, the songs added to or changed in the library, and each play count
-with its value before and after, in Music and in Jellyfin. On holidays and on the first day of each season the window is
+with its value before and after, in Music and in Jellyfin. On macOS 15 and later the app asks
+for Local Network access when it starts, to reach a Jellyfin server at home. On holidays and on the first day of each season the window is
 decorated (Settings can turn it off); the Halloween drawings are from
 [Noto Emoji](https://github.com/googlefonts/noto-emoji) by Google, Apache License 2.0. Everything is inside the app: Python, the engine and
 FFmpeg. Build it with `FLALAC_BUILD=engine packaging/build_mac_app.sh` then

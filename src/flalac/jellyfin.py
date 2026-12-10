@@ -6,7 +6,10 @@ Jellyfin 10.9 or later. Authentication is an API key (Dashboard → API Keys) se
 
 from __future__ import annotations
 
+import errno
 import json
+import sys
+import time
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -19,6 +22,27 @@ from .config import Settings
 
 class JellyfinError(RuntimeError):
     pass
+
+
+# macOS 15 and later ask before an app reaches the local network. While the question is open,
+# and after a "Don't Allow", connecting fails at once with "No route to host". On a Mac, Jellyfin
+# is tried again for this long, so the sync or test that raised the question still works once
+# access is allowed. Elsewhere that error means the server is gone: it fails at once.
+UNREACHABLE_WAIT = 30.0 if sys.platform == "darwin" else 0.0
+UNREACHABLE_STEP = 2.0
+UNREACHABLE = {errno.EHOSTUNREACH, errno.ENETUNREACH}
+# Added to the error when the wait was not enough (shown in the app's summary and Settings)
+UNREACHABLE_HINT = (
+    " (is Flalac allowed in System Settings → Privacy & Security → Local Network?)"
+    if sys.platform == "darwin"
+    else ""
+)
+
+
+def _unreachable(error: BaseException) -> bool:
+    """No route to the server: local network access not allowed (yet), or the server is gone."""
+    reason = getattr(error, "reason", error)
+    return isinstance(reason, OSError) and reason.errno in UNREACHABLE
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,12 +59,18 @@ class Jellyfin:
         user: str,
         music_path: str,
         opener: Callable = urllib.request.urlopen,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        wait: float = UNREACHABLE_WAIT,
     ) -> None:
         self.url = url.rstrip("/")
         self.api_key = api_key
         self.user = user
         self.music_path = music_path.rstrip("/")
         self._open = opener
+        self._sleep = sleep
+        self._clock = clock
+        self._wait = wait  # waited out once per run: after that, no route fails at once
         self._user_id = ""
 
     @classmethod
@@ -64,11 +94,21 @@ class Jellyfin:
         request.add_header("Authorization", auth)
         if data is not None:
             request.add_header("Content-Type", "application/json")
-        try:
-            with self._open(request, timeout=60) as response:
-                raw = response.read()
-        except Exception as error:
-            raise JellyfinError(f"{method} {path.split('?')[0]}: {error}") from error
+        deadline = self._clock() + self._wait
+        while True:
+            try:
+                with self._open(request, timeout=60) as response:
+                    raw = response.read()
+                break
+            except Exception as error:
+                hint = ""
+                if _unreachable(error):
+                    if self._clock() < deadline:
+                        self._sleep(UNREACHABLE_STEP)
+                        continue
+                    self._wait = 0.0
+                    hint = UNREACHABLE_HINT
+                raise JellyfinError(f"{method} {path.split('?')[0]}: {error}{hint}") from error
         return json.loads(raw) if raw else None
 
     def user_id(self) -> str:

@@ -82,6 +82,7 @@ ignored. Missing summary fields count as 0.
 | `Sources/Engine.swift`, `EngineProtocol.swift` | starting the engine, reading its output, the messages |
 | `Sources/SyncController.swift` | a sync from start to summary; the last result is kept in UserDefaults |
 | `Sources/Notifier.swift` | a notification when a sync ends while the app is in the background |
+| `Sources/LocalNetwork.swift` | at launch, reaches Jellyfin once so macOS asks for Local Network access before a sync needs it |
 | `dev/fake-engine` | a stand-in engine with made-up songs (`FLALAC_FAKE_SCENARIO`: normal, held-deletes, error, crash) |
 | `dev/DevControl.swift`, `dev/ctl.sh` | `DEV=1 ./build.sh` only: drive the app and capture its windows from a script |
 | `screenshots/` | the main window and Settings, light and dark |
@@ -93,6 +94,8 @@ in the login Keychain. A development build (`DEV=1`) uses the bundle id
 ## Notes
 
 - Ad-hoc signed: after each rebuild macOS asks once to let Flalac read its Keychain item
-  ("Always Allow"), and may ask again for access to network and removable volumes and to
-  control iTunes or Music (the engine's AppleScript runs on the app's behalf).
+  ("Always Allow"), and may ask again for access to the local network (Jellyfin), to network
+  and removable volumes and to control iTunes or Music (the engine runs on the app's behalf).
+  While the Local Network question is open, connections fail at once; the engine tries
+  Jellyfin again for up to 30 seconds, so a sync or test that raised it still works.
 - Built for macOS 11; so far run only on a much newer macOS.

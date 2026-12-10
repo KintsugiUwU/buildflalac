@@ -39,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         showMainWindow(nil)  // a first launch sets up the folders right in the main window
         NSApp.activate(ignoringOtherApps: true)
         updater.check()
+        if let account = settings.jellyfinAccount {
+            LocalNetwork.askAccess(jellyfinURL: account.url)  // macOS asks now, not mid-sync
+        }
         Task {
             await controller.checkEngine()
         }

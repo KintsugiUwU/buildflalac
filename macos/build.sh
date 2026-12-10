@@ -85,6 +85,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsSuddenTermination</key><false/>
     <key>NSAppleEventsUsageDescription</key><string>Flalac adds, moves and removes songs in the iTunes or Music library to match the ALAC folder, and reads and sets their play counts.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Flalac reads and saves play counts on the Jellyfin server.</string>
     <key>NSNetworkVolumesUsageDescription</key><string>Flalac reads the FLAC folder on the network share.</string>
     <key>NSRemovableVolumesUsageDescription</key><string>Flalac writes the ALAC copy to the music drive.</string>
 </dict>
