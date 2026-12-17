@@ -26,6 +26,10 @@ still followed. The memory is saved before Jellyfin is updated; a failed update 
 Jellyfin's old count, so it is retried. A play can be missed after an interruption, never
 counted twice.
 
+Jellyfin also gets the song's last-played date from the Mac when it is newer than its own, with
+a new count or, to set right the dates older syncs left behind, on its own when it is more than
+DATE_SLACK newer. Jellyfin's own later date is never moved back.
+
 Plays new on the Mac side (made on an iPod, which syncs through this library) also go to
 ListenBrainz when a token is set: queued in the same transaction as the memory, then sent;
 what could not be sent is sent on a later sync. Jellyfin's own plays are left to Jellyfin's
@@ -45,6 +49,12 @@ from .db import UNPAIRED, Database, MacMemory, Track
 from .jellyfin import Jellyfin, JellyfinError
 from .listenbrainz import BATCH, ListenBrainz, ListenBrainzError, describe, play_times
 from .sync import song_name
+
+# The Mac says how long ago a song was played: read a few seconds late, and an hour off across a
+# daylight saving change. A date only this much newer than Jellyfin's gets no save of its own.
+DATE_SLACK = 2 * 3600.0
+# How the note about last-played dates saved on their own ends
+DATES_DONE = " last-played dates updated in Jellyfin"
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +140,7 @@ class MacSync:
         # "plays" (the count both sides have now)}
         self.changes: list[dict] = []
         self.jellyfin_updated = 0
+        self.jellyfin_dates = 0  # last-played dates saved with no new count
         self.listenbrainz_sent = 0
         self.listenbrainz_waiting = 0  # plays that could not be sent yet
 
@@ -160,7 +171,8 @@ class MacSync:
         plays_changes: dict[str, dict] = {}  # by persistent ID, to mark failed Jellyfin saves
         seen: set[str] = set()
         new_memory: dict[str, MacMemory] = {}
-        jelly_updates: list[tuple[str, str, int, int]] = []  # pid, item id, old, new
+        # pid, item id, old count, new count, the Mac's last-played date (0: leave Jellyfin's)
+        jelly_updates: list[tuple[str, str, int, int, float]] = []
         heard: list[tuple[Track, int, float]] = []  # new plays on the Mac side, for ListenBrainz
         for mac_track in request.tracks:
             inside = mac_track.path.startswith(root + "/")
@@ -231,8 +243,9 @@ class MacSync:
                 actions.append(f"readd\t{mac_track.pid}\t{root}/{rel}\t{agreed}")
             elif music != agreed:
                 actions.append(f"plays\t{mac_track.pid}\t{agreed}")
-            if item.plays != agreed:
-                jelly_updates.append((mac_track.pid, item.id, item.plays, agreed))
+            played = mac_track.played if mac_track.played > item.last_played else 0.0
+            if item.plays != agreed or played > item.last_played + DATE_SLACK:
+                jelly_updates.append((mac_track.pid, item.id, item.plays, agreed, played))
             if music != agreed or item.plays != agreed:
                 change = {"kind": "plays", "song": song, "music": music, "jellyfin": item.plays}
                 change["plays"] = agreed
@@ -247,12 +260,15 @@ class MacSync:
 
         listens = self._listens(heard, last_sync, now) if self.listenbrainz else []
         self.db.save_mac_sync(request.mac, new_memory, now, listens)
-        failed = 0
-        for pid, item_id, old, new in jelly_updates:
+        failed = dates_failed = 0
+        for pid, item_id, old, new, played in jelly_updates:
             try:
                 assert self.jellyfin is not None
-                self.jellyfin.set_play_count(item_id, new)
+                self.jellyfin.set_play_count(item_id, new, played)
             except JellyfinError:
+                if old == new:
+                    dates_failed += 1  # tried again next time: the date is still newer
+                    continue
                 failed += 1
                 if pid in plays_changes:
                     plays_changes[pid]["jellyfin_failed"] = True
@@ -262,16 +278,21 @@ class MacSync:
         if failed:
             self.db.save_mac_sync(request.mac, new_memory, time.time())
             info.append(f"{failed} Jellyfin play counts could not be saved; retried next time")
-        if jelly_updates:
-            info.append(f"{len(jelly_updates) - failed} play counts updated in Jellyfin")
+        dates = sum(1 for update in jelly_updates if update[2] == update[3])
+        counts = len(jelly_updates) - dates
+        if counts:
+            info.append(f"{counts - failed} play counts updated in Jellyfin")
+        if dates - dates_failed:
+            info.append(f"{dates - dates_failed}{DATES_DONE}")
         info += self._send_listens()
         self.changes = changes
-        self.jellyfin_updated = len(jelly_updates) - failed
+        self.jellyfin_updated = counts - failed
+        self.jellyfin_dates = dates - dates_failed
         self.db.event(
             "mac-sync",
             None,
             f"{request.mac}: {len(request.tracks)} tracks, {len(actions)} changes, "
-            f"{len(jelly_updates) - failed} Jellyfin updates, "
+            f"{counts - failed} Jellyfin updates, {dates - dates_failed} last-played dates, "
             f"{self.listenbrainz_sent} plays sent to ListenBrainz",
         )
         return actions + [f"info\t{text}" for text in info]

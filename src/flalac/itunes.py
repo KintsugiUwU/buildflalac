@@ -21,7 +21,7 @@ from .config import Settings
 from .db import Database
 from .jellyfin import Jellyfin
 from .listenbrainz import ListenBrainz
-from .macsync import SENT, WAITING, MacSync, MacTrack, Request, nfc, seconds_ago
+from .macsync import DATES_DONE, SENT, WAITING, MacSync, MacTrack, Request, nfc, seconds_ago
 
 ADD_BATCH = 100
 # How MacSync's notes about Jellyfin saves end
@@ -213,6 +213,7 @@ def sync_library(
     changes_by_song: dict[tuple[str, str], dict] = {}
     unsaved = ""  # "N play counts could not be saved": only the last round's is still true
     waiting = ""  # the same for plays not sent to ListenBrainz
+    dates = 0  # last-played dates saved in Jellyfin with no new count
     for _ in range(2):  # songs added in the first round get their play counts in the second
         tracks = read_library(app)
         actions = syncer.sync(Request(library, nfc(str(settings.target)), tracks))
@@ -223,6 +224,7 @@ def sync_library(
             changes_by_song.pop((change["kind"], change["song"]), None)
             changes_by_song[(change["kind"], change["song"])] = change
         result.jellyfin += syncer.jellyfin_updated
+        dates += syncer.jellyfin_dates
         result.listenbrainz += syncer.listenbrainz_sent
         # Notes of both rounds, once each; the totals are said once at the end
         unsaved = waiting = ""
@@ -233,6 +235,7 @@ def sync_library(
                 waiting = note
             elif (
                 not note.endswith(JELLYFIN_DONE)
+                and not note.endswith(DATES_DONE)
                 and not note.endswith(SENT)
                 and note not in result.notes
             ):
@@ -254,6 +257,8 @@ def sync_library(
         result.notes.append(unsaved)
     if result.jellyfin:
         result.notes.append(f"{result.jellyfin}{JELLYFIN_DONE}")
+    if dates:
+        result.notes.append(f"{dates}{DATES_DONE}")
     if waiting:
         result.notes.append(waiting)
     if result.listenbrainz:

@@ -1,4 +1,5 @@
-"""The Jellyfin client waits for macOS's local network question instead of failing at once."""
+"""The Jellyfin client waits for macOS's local network question instead of failing at once,
+and reads and sets play counts with their last-played dates."""
 
 import errno
 import io
@@ -111,3 +112,46 @@ def test_the_wait_is_only_for_macs():
     on_a_mac = jellyfin.sys.platform == "darwin"
     assert (jellyfin.UNREACHABLE_WAIT > 0) is on_a_mac
     assert bool(jellyfin.UNREACHABLE_HINT) is on_a_mac
+
+
+class Server:
+    """Answers /Users and /Items like Jellyfin and keeps what is posted."""
+
+    def __init__(self, items):
+        self.items = items
+        self.posted = []
+
+    def __call__(self, request, timeout):
+        if request.get_method() == "POST":
+            self.posted.append((request.full_url, json.loads(request.data)))
+            return io.BytesIO(b"")
+        answer = {"Items": self.items} if "/Items?" in request.full_url else USERS
+        return io.BytesIO(json.dumps(answer).encode())
+
+
+def test_play_counts_come_with_the_last_played_date():
+    server = Server(
+        [
+            {"Id": "a", "Path": "/music/A/One.flac",
+             "UserData": {"PlayCount": 3, "LastPlayedDate": "2026-12-17T15:26:00.1234567Z"}},
+            {"Id": "b", "Path": "/music/A/Two.flac", "UserData": {"PlayCount": 0}},
+            {"Id": "c", "Path": "/elsewhere/Three.flac", "UserData": {"PlayCount": 9}},
+        ]
+    )  # fmt: skip
+    counts = client(server, Clock()).play_counts()
+    assert set(counts) == {"A/One.flac", "A/Two.flac"}
+    assert counts["A/One.flac"].plays == 3
+    assert counts["A/One.flac"].last_played == pytest.approx(1797521160.123456)
+    assert counts["A/Two.flac"].last_played == 0.0
+
+
+def test_the_last_played_date_is_sent_only_when_given():
+    server = Server([])
+    jelly = client(server, Clock())
+    jelly.set_play_count("a", 4)
+    jelly.set_play_count("a", 5, 1797521160.9)
+    assert [body for _, body in server.posted] == [
+        {"PlayCount": 4, "Played": True},
+        {"PlayCount": 5, "Played": True, "LastPlayedDate": "2026-12-17T15:26:00Z"},
+    ]
+    assert server.posted[0][0] == "http://nas:8096/UserItems/a/UserData?userId=u1"

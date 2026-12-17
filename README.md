@@ -98,7 +98,7 @@ Needs `ffmpeg` on the PATH. Design rules for the UI are in [DESIGN.md](DESIGN.md
 **Flalac** is a native macOS app (SwiftUI, Apple Silicon, macOS 11+) built on the same engine:
 choose the FLAC folder and the ALAC folder (for example on an external drive), press **Sync**,
 and it converts what changed, keeps the iTunes or Music library in step, syncs play counts
-with Jellyfin and sends the iPod's new plays to ListenBrainz. Settings (⌘,) cover Jellyfin (the
+with Jellyfin (with the iPod's last-played dates) and sends the iPod's new plays to ListenBrainz. Settings (⌘,) cover Jellyfin (the
 API key is kept in the Keychain), ListenBrainz (the token too), lyrics, songs
 that must not get lyrics, and ALAC quality. After a sync, Details lists every song it converted,
 retagged, renamed or removed, the songs added to or changed in the library, and each play count
@@ -117,7 +117,8 @@ follows renamed ones without losing their plays, refreshes retagged ones and, wi
 `JELLYFIN_*` settings, syncs play counts with Jellyfin both ways. Save it from Script Editor as
 an application. Every decision is made by flalac (`/api/mac-sync`); play counts keep a memory
 per Mac and song, add new plays from both sides, never pass on decreases and never count a
-play twice. Any number of Macs can use it.
+play twice. Jellyfin also gets the Mac's last-played date when it is newer than its own. Any
+number of Macs can use it.
 
 ## ListenBrainz
 

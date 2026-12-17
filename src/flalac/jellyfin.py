@@ -1,4 +1,5 @@
-"""The few Jellyfin calls flalac needs: read and set play counts of the songs in one library.
+"""The few Jellyfin calls flalac needs: read and set the play counts and last-played dates of
+the songs in one library.
 
 Jellyfin 10.9 or later. Authentication is an API key (Dashboard → API Keys) sent with the
 `Authorization: MediaBrowser` scheme, the only one Jellyfin 12 accepts by default.
@@ -15,6 +16,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from . import __version__
 from .config import Settings
@@ -49,6 +51,18 @@ def _unreachable(error: BaseException) -> bool:
 class Item:
     id: str
     plays: int
+    last_played: float = 0.0  # when Jellyfin last saw it played (Unix time), 0 when never
+
+
+def _unix_time(text: object) -> float:
+    """Jellyfin's ISO 8601 UTC time (seven decimals, "Z") as Unix time; 0 when missing."""
+    try:
+        when = datetime.fromisoformat(str(text))
+    except ValueError:
+        return 0.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, when.timestamp())
 
 
 class Jellyfin:
@@ -123,7 +137,8 @@ class Jellyfin:
         return self._user_id
 
     def play_counts(self) -> dict[str, Item]:
-        """Songs under the music path, by path relative to it (NFC), with their play counts."""
+        """Songs under the music path, by path relative to it (NFC), with their play counts and
+        last-played dates."""
         query = urllib.parse.urlencode(
             {
                 "userId": self.user_id(),
@@ -141,15 +156,18 @@ class Jellyfin:
             if not path.startswith(prefix):
                 continue
             rel = unicodedata.normalize("NFC", path[len(prefix) :])
-            plays = int((item.get("UserData") or {}).get("PlayCount") or 0)
-            found[rel] = Item(str(item["Id"]), plays)
+            data = item.get("UserData") or {}
+            plays = int(data.get("PlayCount") or 0)
+            last = _unix_time(data["LastPlayedDate"]) if data.get("LastPlayedDate") else 0.0
+            found[rel] = Item(str(item["Id"]), plays, last)
         return found
 
-    def set_play_count(self, item_id: str, plays: int) -> None:
+    def set_play_count(self, item_id: str, plays: int, last_played: float = 0.0) -> None:
+        """Set the play count, and the last-played date when one is given (Unix time)."""
         query = urllib.parse.urlencode({"userId": self.user_id()})
         item = urllib.parse.quote(item_id, safe="")
-        self._call(
-            "POST",
-            f"/UserItems/{item}/UserData?{query}",
-            {"PlayCount": plays, "Played": plays > 0},
-        )
+        body: dict[str, object] = {"PlayCount": plays, "Played": plays > 0}
+        if last_played > 0:
+            when = datetime.fromtimestamp(last_played, UTC)
+            body["LastPlayedDate"] = when.isoformat(timespec="seconds").replace("+00:00", "Z")
+        self._call("POST", f"/UserItems/{item}/UserData?{query}", body)

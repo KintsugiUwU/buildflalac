@@ -19,17 +19,24 @@ ROOT = "/Volumes/Music/ALAC"
 
 
 class FakeJellyfin:
-    def __init__(self, counts: dict[str, int]) -> None:
+    def __init__(self, counts: dict[str, int], dates: dict[str, float] | None = None) -> None:
         self.counts = counts
+        self.dates = dates or {}  # last-played dates (Unix time)
+        self.saves = 0
         self.fail = False
 
     def play_counts(self) -> dict[str, Item]:
-        return {rel: Item(f"id-{rel}", n) for rel, n in self.counts.items()}
+        return {
+            rel: Item(f"id-{rel}", n, self.dates.get(rel, 0.0)) for rel, n in self.counts.items()
+        }
 
-    def set_play_count(self, item_id: str, plays: int) -> None:
+    def set_play_count(self, item_id: str, plays: int, last_played: float = 0.0) -> None:
         if self.fail:
             raise JellyfinError("down")
+        self.saves += 1
         self.counts[item_id.removeprefix("id-")] = plays
+        if last_played:
+            self.dates[item_id.removeprefix("id-")] = last_played
 
 
 @pytest.fixture
@@ -333,11 +340,11 @@ def test_a_jellyfin_save_retried_in_the_second_round_is_listed_once(db, monkeypa
     real_save = jelly.set_play_count
     calls = []
 
-    def flaky(item_id, plays):
+    def flaky(item_id, plays, last_played=0.0):
         calls.append(plays)
         if len(calls) == 1:
             raise JellyfinError("down")
-        real_save(item_id, plays)
+        real_save(item_id, plays, last_played)
 
     jelly.set_play_count = flaky
     monkeypatch.setattr(itunes, "_run", music.run)
@@ -350,6 +357,80 @@ def test_a_jellyfin_save_retried_in_the_second_round_is_listed_once(db, monkeypa
     assert len(one) == 1 and not one[0].get("jellyfin_failed")
     assert jelly.counts["A/One.flac"] == 5
     assert result.notes == ["1 play counts updated in Jellyfin"]
+
+
+# Last-played dates -------------------------------------------------------------------------
+
+DAY = 86400.0
+
+
+def request_ago(pid: str, plays: int, ago: float, name: str = "One") -> str:
+    """A newer script's request: the song was last played `ago` seconds ago."""
+    return "\n".join(
+        ["mac\tMacBook", f"root\t{ROOT}/", f"track\t{pid}\t{plays}\t{ago:.0f}\t{ROOT}/A/{name}.m4a"]
+    )
+
+
+def test_a_new_ipod_play_brings_its_date_to_jellyfin(db):
+    mirror(db, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 4}, {"A/One.flac": time.time() - 30 * DAY})
+    run(db, jelly, request_ago("P1", 4, 30 * DAY))  # paired, same plays, same date
+    assert jelly.saves == 0
+    run(db, jelly, request_ago("P1", 5, 3600))  # played on the iPod an hour ago
+    assert jelly.counts["A/One.flac"] == 5
+    assert jelly.dates["A/One.flac"] == pytest.approx(time.time() - 3600, abs=60)
+
+
+def test_jellyfins_later_date_is_not_moved_back(db):
+    mirror(db, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 4}, {"A/One.flac": time.time() - 60})
+    run(db, jelly, request_ago("P1", 4, 5 * DAY))
+    jelly.counts["A/One.flac"] = 5  # one more play in Jellyfin, a minute ago
+    run(db, jelly, request_ago("P1", 6, DAY))  # and two on the iPod, yesterday at the latest
+    assert jelly.counts["A/One.flac"] == 7
+    assert jelly.dates["A/One.flac"] == pytest.approx(time.time() - 60, abs=60)
+
+
+def test_dates_older_syncs_left_behind_are_set_right_once(db):
+    mirror(db, "One", "i1")
+    old = time.time() - 120 * DAY
+    jelly = FakeJellyfin({"A/One.flac": 4}, {"A/One.flac": old})
+    syncer = MacSync(Settings(), db, jelly)
+    actions = syncer.sync(parse_request(request_ago("P1", 4, 2 * DAY)))  # no new count
+    assert jelly.counts["A/One.flac"] == 4
+    assert jelly.dates["A/One.flac"] == pytest.approx(time.time() - 2 * DAY, abs=60)
+    assert "info\t1 last-played dates updated in Jellyfin" in actions
+    assert not any("play counts updated" in action for action in actions)
+    assert (syncer.jellyfin_updated, syncer.jellyfin_dates, syncer.changes) == (0, 1, [])
+    syncer.sync(parse_request(request_ago("P1", 4, 2 * DAY)))
+    assert jelly.saves == 1  # the second sync finds the dates in step
+
+
+def test_a_date_only_a_little_newer_gets_no_save_of_its_own(db):
+    mirror(db, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 4}, {"A/One.flac": time.time() - 2 * DAY})
+    run(db, jelly, request_ago("P1", 4, 2 * DAY - 3600))  # an hour off: daylight saving time
+    assert jelly.saves == 0
+
+
+def test_no_date_is_sent_when_the_mac_has_none(db):
+    mirror(db, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 2}, {"A/One.flac": time.time() - DAY})
+    run(db, jelly, request(("P1", 2, f"{ROOT}/A/One.m4a")))  # an older script: no "ago"
+    run(db, jelly, request(("P1", 3, f"{ROOT}/A/One.m4a")))
+    assert jelly.counts["A/One.flac"] == 3
+    assert jelly.dates["A/One.flac"] == pytest.approx(time.time() - DAY, abs=60)
+
+
+def test_a_failed_date_save_is_tried_again(db):
+    mirror(db, "One", "i1")
+    jelly = FakeJellyfin({"A/One.flac": 4}, {"A/One.flac": time.time() - 90 * DAY})
+    jelly.fail = True
+    actions = run(db, jelly, request_ago("P1", 4, DAY))
+    assert not any("could not be saved" in action for action in actions)
+    jelly.fail = False
+    run(db, jelly, request_ago("P1", 4, DAY))
+    assert jelly.dates["A/One.flac"] == pytest.approx(time.time() - DAY, abs=60)
 
 
 # ListenBrainz ------------------------------------------------------------------------------
