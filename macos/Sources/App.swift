@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if !FLALAC_TESTS  // the tests (macos/tests) have their own entry point
 @main
 enum FlalacMain {
     @MainActor
@@ -15,6 +16,7 @@ enum FlalacMain {
         }
     }
 }
+#endif
 
 /// Owns the settings, the sync, the two windows and the menu bar.
 @MainActor
@@ -74,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return .terminateCancel
         }
+        // The sync may have ended while the question was open: `reply` only works after
+        // `.terminateLater` was returned, so there must still be something to wait for
+        guard controller.isRunning else { return .terminateNow }
         controller.stop {
             NSApp.reply(toApplicationShouldTerminate: true)
         }

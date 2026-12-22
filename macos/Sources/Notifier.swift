@@ -6,25 +6,43 @@ import AppKit
 enum Notifier {
     static func syncFinished(_ run: LastRun) {
         guard !NSApp.isActive else { return }
-        let body: String
+        let (title, body) = text(for: run)
+        post(title: title, body: body)
+    }
+
+    /// What the notification says: only what changed, and always what went wrong.
+    static func text(for run: LastRun) -> (title: String, body: String) {
         switch run.outcome {
-        case .completed:
-            if let summary = run.summary, !summary.changedNothing {
-                var parts = ["\(Format.songs(summary.converted)) converted"]
-                if let library = summary.library {
-                    parts.append("\(Format.count(library.added)) added to \(library.app)")
-                    parts.append("\(Format.count(library.plays)) play counts set")
-                }
-                body = parts.joined(separator: ", ") + "."
-            } else {
-                body = "Everything was already in step."
-            }
         case .failed:
-            body = run.message ?? "The sync failed."
+            return ("Sync failed", run.message ?? "The sync failed.")
         case .cancelled:
-            body = "The sync was cancelled."
+            return ("Sync cancelled", "The sync was cancelled.")
+        case .completed:
+            guard let summary = run.summary, !summary.changedNothing else {
+                return ("Sync finished", "Everything was already in step.")
+            }
+            var parts: [String] = []
+            func add(_ count: Int, _ text: String) {
+                if count > 0 { parts.append(text) }
+            }
+            let library = summary.library
+            let app = library.map { $0.app.isEmpty ? "the library" : $0.app } ?? ""
+            let failed = library?.failed ?? 0
+            add(summary.errors, "\(Format.songs(summary.errors)) could not be converted")
+            add(failed, "\(failed == 1 ? "1 change" : "\(Format.count(failed)) changes") to \(app) failed")
+            add(summary.converted, "\(Format.songs(summary.converted)) converted")
+            add(summary.retagged, "\(Format.count(summary.retagged)) updated with new tags")
+            add(summary.renamed, "\(Format.count(summary.renamed)) renamed")
+            add(summary.removed, "\(Format.count(summary.removed)) removed")
+            if let library {
+                add(library.added, "\(Format.count(library.added)) added to \(app)")
+                add(library.plays, library.plays == 1 ? "1 play count set" : "\(Format.count(library.plays)) play counts set")
+            }
+            add(summary.unsettled, "\(Format.count(summary.unsettled)) still being written, left for the next sync")
+            let problems = summary.errors > 0 || failed > 0
+            return (problems ? "Sync finished, with problems" : "Sync finished",
+                    parts.isEmpty ? "The library is up to date." : parts.joined(separator: ", ") + ".")
         }
-        post(title: run.outcome == .failed ? "Sync failed" : "Sync finished", body: body)
     }
 
     static func needsConfirmation(_ pending: PendingDeletes) {

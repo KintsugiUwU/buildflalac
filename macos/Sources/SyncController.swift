@@ -62,6 +62,8 @@ final class SyncController: ObservableObject {
     private let defaults: UserDefaults
     private var process: EngineProcess?
     private var cancelRequested = false
+    /// Keeps the Mac awake while a sync runs (the display may still turn off).
+    private var awake: (any NSObjectProtocol)?
     private var stopWaiters: [() -> Void] = []
     /// The summary of a run that held deletions back, merged with the confirming run's.
     private var heldSummary: SyncSummary?
@@ -146,12 +148,19 @@ final class SyncController: ObservableObject {
         if let missing = settings.foldersMissing {
             // The menu item checks this too; a drive can go away in between
             log.append(missing)
+            if confirmDeletes != nil {
+                // The songs were not removed: say so, after the click on Remove
+                let done = heldSummary
+                heldSummary = nil
+                finish(LastRun(finished: Date(), outcome: .failed, message: missing, summary: done))
+            }
             return
         }
         if confirmDeletes == nil {
             pendingDeletes = nil  // a new sync asks again about whatever it holds back
         }
         activity = .running
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Syncing music")
         cancelRequested = false
         stage = nil
         conversion = nil
@@ -196,7 +205,7 @@ final class SyncController: ObservableObject {
         }
         let request = settings.syncRequest(jellyfin: key == nil ? nil : account, confirmDeletes: confirmDeletes)
         guard !cancelRequested else {
-            finish(LastRun(finished: Date(), outcome: .cancelled))
+            finish(LastRun(finished: Date(), outcome: .cancelled, summary: total(nil, request: request)))
             return
         }
         log.append("flalac-engine " + request.arguments.joined(separator: " "))
@@ -205,7 +214,8 @@ final class SyncController: ObservableObject {
         do {
             process = try Engine.launch(request.arguments, key: key, token: token)
         } catch {
-            finish(LastRun(finished: Date(), outcome: .failed, message: error.localizedDescription))
+            finish(LastRun(finished: Date(), outcome: .failed, message: error.localizedDescription,
+                           summary: total(nil, request: request)))
             return
         }
         self.process = process
@@ -267,22 +277,29 @@ final class SyncController: ObservableObject {
         }
     }
 
+    /// What this run did, together with the run it confirms the deletions of (if any).
+    private func total(_ summary: SyncSummary?, request: SyncRequest) -> SyncSummary? {
+        guard request.confirmDeletes != nil, let held = heldSummary else { return summary }
+        heldSummary = nil
+        return summary.map { held.merged(with: $0) } ?? held
+    }
+
     private func conclude(_ report: Report, request: SyncRequest) {
         let exit = report.exit ?? EngineExit(status: -1, signalled: false)
-        if cancelRequested {
+        let total = self.total(report.summary, request: request)
+        // A Cancel that came too late (the engine had finished) is a completed sync
+        if cancelRequested, !(exit.succeeded && report.summary != nil) {
             log.append("Cancelled.")
-            finish(LastRun(finished: Date(), outcome: .cancelled))
+            finish(LastRun(finished: Date(), outcome: .cancelled, summary: total))
         } else if let error = report.error {
             // The library step can fail after songs were converted: keep what was done
-            finish(LastRun(finished: Date(), outcome: .failed, message: error, summary: report.summary))
+            finish(LastRun(finished: Date(), outcome: .failed, message: error, summary: total))
         } else if !exit.succeeded {
             log.append(exit.explanation)
-            finish(LastRun(finished: Date(), outcome: .failed, message: exit.explanation + " Details are in the log."))
-        } else if let summary = report.summary {
+            finish(LastRun(finished: Date(), outcome: .failed,
+                           message: exit.explanation + " Details are in the log.", summary: total))
+        } else if report.summary != nil, let total {
             engineProblem = nil  // a sync just worked, whatever the start-up check said
-            let confirming = request.confirmDeletes != nil
-            let total = confirming ? (heldSummary?.merged(with: summary) ?? summary) : summary
-            heldSummary = nil
             // Also after a confirmation: when more songs vanished than the user agreed to,
             // the engine held them all again and asks with the new number
             if report.heldDeletes > 0 {
@@ -294,7 +311,8 @@ final class SyncController: ObservableObject {
             finish(LastRun(
                 finished: Date(),
                 outcome: .failed,
-                message: "The engine ended without saying what it did. Details are in the log."
+                message: "The engine ended without saying what it did. Details are in the log.",
+                summary: total
             ))
         }
     }
@@ -305,6 +323,10 @@ final class SyncController: ObservableObject {
             defaults.set(data, forKey: Self.lastRunKey)
         }
         activity = .idle
+        if let awake {
+            ProcessInfo.processInfo.endActivity(awake)
+        }
+        awake = nil
         stage = nil
         conversion = nil
         stageMessage = nil
@@ -333,31 +355,40 @@ final class JellyfinTester: ObservableObject {
     }
 
     @Published private(set) var state = State.idle
+    /// Goes up when what is tested changes: the answer to an older test is then dropped.
+    private var round = 0
 
     func test(_ settings: AppSettings) {
         guard state != .testing, let account = settings.jellyfinAccount else { return }
         state = .testing
+        round += 1
+        let mine = round
         Task {
             let key: String
             switch await settings.currentKey() {
             case .key(let found):
                 key = found
             case .missing:
-                state = .failed("Enter the API key.")
+                finish(.failed("Enter the API key."), mine)
                 return
             case .failed(let problem):
-                state = .failed(problem)
+                finish(.failed(problem), mine)
                 return
             }
             let run = await Engine.collect(EngineCommand.testJellyfin(account), key: key)
-            state = Self.result(of: run)
+            finish(Self.result(of: run), mine)
         }
     }
 
     /// Forgets the result when the address, user or key change.
     func reset() {
-        if state != .testing {
-            state = .idle
+        round += 1
+        state = .idle
+    }
+
+    private func finish(_ result: State, _ tested: Int) {
+        if tested == round {
+            state = result
         }
     }
 
@@ -396,31 +427,40 @@ final class ListenBrainzTester: ObservableObject {
     }
 
     @Published private(set) var state = State.idle
+    /// Goes up when what is tested changes: the answer to an older test is then dropped.
+    private var round = 0
 
     func test(_ settings: AppSettings) {
         guard state != .testing else { return }
         state = .testing
+        round += 1
+        let mine = round
         Task {
             let token: String
             switch await settings.currentToken() {
             case .key(let found):
                 token = found
             case .missing:
-                state = .failed("Enter the token.")
+                finish(.failed("Enter the token."), mine)
                 return
             case .failed(let problem):
-                state = .failed(problem)
+                finish(.failed(problem), mine)
                 return
             }
             let run = await Engine.collect(EngineCommand.testListenBrainz, token: token)
-            state = Self.result(of: run)
+            finish(Self.result(of: run), mine)
         }
     }
 
     /// Forgets the result when the token changes.
     func reset() {
-        if state != .testing {
-            state = .idle
+        round += 1
+        state = .idle
+    }
+
+    private func finish(_ result: State, _ tested: Int) {
+        if tested == round {
+            state = result
         }
     }
 

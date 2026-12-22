@@ -83,7 +83,8 @@ ignored. Missing summary fields count as 0.
 | `Sources/SyncController.swift` | a sync from start to summary; the last result is kept in UserDefaults |
 | `Sources/Notifier.swift` | a notification when a sync ends while the app is in the background |
 | `Sources/LocalNetwork.swift` | at launch, reaches Jellyfin once so macOS asks for Local Network access before a sync needs it |
-| `dev/fake-engine` | a stand-in engine with made-up songs (`FLALAC_FAKE_SCENARIO`: normal, held-deletes, error, crash) |
+| `dev/fake-engine` | a stand-in engine with made-up songs (`FLALAC_FAKE_SCENARIO`: normal, held-deletes, error, library-error, crash) |
+| `tests/Tests.swift`, `test.sh` | tests of the app's code against the stand-in engine; no windows to click, needs a Mac |
 | `dev/DevControl.swift`, `dev/ctl.sh` | `DEV=1 ./build.sh` only: drive the app and capture its windows from a script |
 | `screenshots/` | the main window and Settings, light and dark |
 

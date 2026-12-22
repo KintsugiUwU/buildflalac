@@ -6,6 +6,7 @@
 #   normal        converts FLALAC_FAKE_TOTAL songs (24), updates the library, syncs plays
 #   held-deletes  as normal, then holds 40 deletions back (removes them with --confirm-deletes)
 #   error         the FLAC folder is not reachable (exit 1)
+#   library-error converts the songs, then the library step fails (summary, then error)
 #   crash         stops with SIGSEGV halfway, without a message
 # FLALAC_FAKE_SECONDS: how long converting takes (6).
 set -u
@@ -132,6 +133,10 @@ if [ "$library" != none ]; then
     lib_removed=$removed
     [ $lib_removed -gt 0 ] && say "{\"type\":\"progress\",\"stage\":\"library\",\"message\":\"$lib_removed removed from $app\"}"
     [ -n "$jf_url" ] && say '{"type":"progress","stage":"library","message":"Merging play counts with Jellyfin"}' && sleep 1
+fi
+if [ "$scenario" = library-error ]; then
+    say "{\"type\":\"summary\",\"converted\":$converted,\"library\":null}"
+    fail "The $app library could not be updated: not allowed."
 fi
 say '{"type":"stage","stage":"done"}'
 [ $held -gt 0 ] && say "{\"type\":\"held-deletes\",\"count\":$held}"

@@ -15,9 +15,8 @@ enum NoLyricsFile {
     }
 
     static func parse(_ text: String) -> [Line] {
-        var lines = text.components(separatedBy: "\n").map { line in
-            line.hasSuffix("\r") ? String(line.dropLast()) : line
-        }
+        // "\r\n" is one Character in Swift
+        var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
         if lines.last == "" {
             lines.removeLast()
         }
@@ -83,8 +82,17 @@ final class NoLyricsList: ObservableObject {
         publish()
     }
 
+    /// Reads the file again before a change: it may have been edited, or its drive connected,
+    /// since Settings opened, and saving the older list would lose those lines. False when it
+    /// can't be read (`problem` says why); it is then left as it is.
+    private func reload() -> Bool {
+        load(stateFolder: fileURL?.deletingLastPathComponent())
+        return problem == nil
+    }
+
     /// Adds FLAC files from inside `flacFolder`; files elsewhere are refused.
     func add(_ files: [URL], flacFolder: String) {
+        guard reload() else { return }
         var added: [String] = []
         var refused: [String] = []
         for file in files {
@@ -100,7 +108,6 @@ final class NoLyricsList: ObservableObject {
                 added.append(path)
             }
         }
-        problem = nil
         if !added.isEmpty {
             lines += added.map(NoLyricsFile.Line.entry)
             save()
@@ -111,7 +118,7 @@ final class NoLyricsList: ObservableObject {
     }
 
     func remove(_ entry: String) {
-        guard let index = lines.firstIndex(of: .entry(entry)) else { return }
+        guard reload(), let index = lines.firstIndex(of: .entry(entry)) else { return }
         lines.remove(at: index)
         save()
     }

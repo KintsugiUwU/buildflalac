@@ -44,12 +44,29 @@ struct SummaryView: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                doneBefore
             case .cancelled:
                 Text("Last sync was cancelled: \(Format.date(run.finished))")
                 Text("Songs not reached yet are converted at the next sync.")
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                doneBefore
             }
+        }
+    }
+
+    /// What a sync that did not finish had done by then.
+    @ViewBuilder private var doneBefore: some View {
+        if let summary = run.summary {
+            let lines = changes(summary)
+            if !lines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Done before that:")
+                        .foregroundColor(.secondary)
+                    Changes(lines: lines)
+                }
+            }
+            ForEach(problems(summary), id: \.self) { Warning(text: $0) }
         }
     }
 

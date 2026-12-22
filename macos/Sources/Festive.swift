@@ -225,6 +225,11 @@ enum Decorations {
     static let automatic = ""
     static let none = "none"
 
+    /// False while every window is covered, minimized or hidden: nothing is redrawn then.
+    @MainActor static var visible: Bool {
+        NSApp.occlusionState.contains(.visible)
+    }
+
     static func current(enabled: Bool, preview: String, date: Date = Date()) -> Festivity? {
         #if FLALAC_PREVIEW
         if preview == none { return nil }
@@ -351,7 +356,7 @@ private struct FairyLights: View {
         }
         .frame(width: width, height: 22, alignment: .topLeading)
         .onReceive(timer) { _ in
-            guard !still else { return }
+            guard !still, Decorations.visible else { return }
             withAnimation(.easeInOut(duration: 0.6)) { tick += 1 }
         }
     }
@@ -403,7 +408,7 @@ private struct Ticking<Content: View>: View {
     var body: some View {
         content(still ? 0 : now.timeIntervalSince(start))
             .onReceive(timer) { date in
-                if !still { now = date }
+                if !still, Decorations.visible { now = date }
             }
     }
 }
