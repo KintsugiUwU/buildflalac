@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 import json
+import urllib.error
 
+import pytest
 from conftest import make_flac
 
-from flalac.listenbrainz import ListenBrainz, describe, play_times
+from flalac.listenbrainz import ListenBrainz, ListenBrainzError, describe, play_times
 
 
 def test_one_play_takes_the_last_played_date():
@@ -94,3 +96,13 @@ def test_user_checks_the_token():
         "t", opener=lambda r, timeout: Response(b'{"valid": true, "user_name": "KintsugiUwU"}')
     )
     assert client.user() == "KintsugiUwU"
+
+
+@pytest.mark.parametrize(("code", "refused"), [(400, True), (401, False), (429, False)])
+def test_only_a_bad_request_is_refused_for_good(code, refused):
+    def opener(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, code, "no", {}, None)
+
+    with pytest.raises(ListenBrainzError) as caught:
+        ListenBrainz("t", opener=opener).submit([{}])
+    assert caught.value.refused is refused

@@ -750,3 +750,56 @@ def test_a_moved_song_with_a_new_cover_is_noticed(workspace, make_engine):
     plan = engine.run_pass()
     assert len(plan.moves) == 1
     assert engine.db.get("Pola & Bryson/Other Album/09 First.flac").art_changed > 0
+
+
+def test_a_rename_that_only_changes_case_on_a_drive_that_ignores_it(
+    workspace, make_engine, monkeypatch
+):
+    """The target acts like a Mac's usual drive: any case finds the file, the first one stays."""
+    source, target, _ = workspace
+    flac = song(source)
+    engine = make_engine()
+    engine.run_pass()
+
+    def actual(path):
+        found = target
+        for name in Path(path).relative_to(target).parts:
+            names = os.listdir(found) if found.is_dir() else []
+            found /= next((n for n in names if n.casefold() == name.casefold()), name)
+        return found
+
+    real_exists, real_replace, real_mkdir = Path.exists, os.replace, Path.mkdir
+    real_file, real_same = Path.is_file, Path.samefile
+
+    def on_drive(path):
+        return actual(path) if Path(path).is_relative_to(target) else Path(path)
+
+    monkeypatch.setattr(Path, "exists", lambda self: real_exists(on_drive(self)))
+    monkeypatch.setattr(Path, "is_file", lambda self: real_file(on_drive(self)))
+    monkeypatch.setattr(Path, "samefile", lambda a, b: real_same(on_drive(a), on_drive(b)))
+    monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: real_mkdir(on_drive(self), *a, **k))
+    monkeypatch.setattr(
+        os, "replace", lambda a, b: real_replace(on_drive(a), on_drive(Path(b).parent) / b.name)
+    )
+    new = source / "POLA & Bryson" / flac.parent.name / flac.name.upper().replace("FLAC", "flac")
+    new.parent.mkdir(parents=True)
+    os.rename(flac, new)
+    engine.run_pass()
+    assert [entry["kind"] for entry in engine.done] == ["renamed"]
+    rel = new.relative_to(source).with_suffix(".m4a").as_posix()
+    monkeypatch.undo()
+    assert [p.relative_to(target).as_posix() for p in target.rglob("*.m4a")] == [rel]
+
+
+def test_a_rename_never_replaces_another_file(workspace, make_engine):
+    source, target, _ = workspace
+    flac = song(source)
+    engine = make_engine()
+    engine.run_pass()
+    copy = next(target.rglob("*.m4a"))
+    other = copy.with_name("Mine.m4a")
+    other.write_bytes(b"mine")
+    os.rename(flac, flac.with_name("Mine.flac"))
+    engine.run_pass()
+    assert [entry["kind"] for entry in engine.done] == ["failed"]
+    assert other.read_bytes() == b"mine" and copy.is_file()

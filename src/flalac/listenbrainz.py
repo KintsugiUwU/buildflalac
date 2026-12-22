@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -31,7 +32,7 @@ DEFAULT_SECONDS = 240
 
 
 class ListenBrainzError(RuntimeError):
-    pass
+    refused = False  # True when ListenBrainz will never take what was sent (HTTP 400)
 
 
 class ListenBrainz:
@@ -55,7 +56,9 @@ class ListenBrainz:
             with self._open(request, timeout=60) as response:
                 raw = response.read()
         except Exception as error:
-            raise ListenBrainzError(f"{method} {path}: {error}") from error
+            problem = ListenBrainzError(f"{method} {path}: {error}")
+            problem.refused = isinstance(error, urllib.error.HTTPError) and error.code == 400
+            raise problem from error
         return json.loads(raw) if raw else None
 
     def user(self) -> str:

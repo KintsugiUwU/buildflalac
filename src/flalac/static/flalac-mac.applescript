@@ -12,6 +12,8 @@ property serverURL : "__SERVER__"
 -- Filled in when flalac is protected with AUTH_TOKEN; keep this script to yourself then
 property authToken : "__TOKEN__"
 property mirrorFolder : ""
+-- Refreshes and re-adds that failed, as {kind, persistent ID}: asked for again at the next sync
+property failedChanges : {}
 
 on run
 	set appName to musicApp()
@@ -44,6 +46,7 @@ on run
 			return
 		end try
 		set done to applyAnswer(appName, reply)
+		set failedChanges to item 8 of done
 		repeat with i from 1 to 6
 			set item i of totals to (item i of totals) + (item i of done)
 		end repeat
@@ -102,6 +105,9 @@ on askServer(root, pids, counts, locs, dates)
 		end try
 		set end of out to "track" & tab & (item i of pids) & tab & (item i of counts) & tab & ago & tab & p
 	end repeat
+	repeat with c in failedChanges
+		set end of out to "failed" & tab & (item 1 of c) & tab & (item 2 of c)
+	end repeat
 	set AppleScript's text item delimiters to (ASCII character 10)
 	set body to out as text
 	set AppleScript's text item delimiters to ""
@@ -151,6 +157,7 @@ on applyAnswer(appName, reply)
 
 	set code to "on run {adds, removes, moves, refreshes, plays, readds}
 	set failed to 0
+	set redo to {}
 	set files_ to {}
 	repeat with f in adds
 		try
@@ -165,6 +172,7 @@ on applyAnswer(appName, reply)
 			set end of again to {item 1 of r, (item 2 of r) as alias, item 3 of r}
 		on error
 			set failed to failed + 1
+			set end of redo to {\"readd\", item 1 of r}
 		end try
 	end repeat
 	tell application \"" & appName & "\"
@@ -189,6 +197,7 @@ on applyAnswer(appName, reply)
 					refresh (first file track of lp whose persistent ID is (contents of p))
 				on error
 					set failed to failed + 1
+					set end of redo to {\"refresh\", contents of p}
 				end try
 			end repeat
 			repeat with q in plays
@@ -206,13 +215,14 @@ on applyAnswer(appName, reply)
 					set played count of t to (item 3 of r)
 				on error
 					set failed to failed + 1
+					set end of redo to {\"readd\", item 1 of r}
 				end try
 			end repeat
 			if files_ is not {} then add files_ to lp
 		end timeout
 	end tell
-	return failed
+	return {failed, redo}
 end run"
-	set failed to run script code with parameters {adds, removes, moves, refreshes, plays, readds}
-	return {count of adds, count of removes, count of moves, (count of refreshes) + (count of readds), count of plays, failed, infos}
+	set {failed, redo} to run script code with parameters {adds, removes, moves, refreshes, plays, readds}
+	return {count of adds, count of removes, count of moves, (count of refreshes) + (count of readds), count of plays, failed, infos, redo}
 end applyAnswer

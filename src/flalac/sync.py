@@ -673,7 +673,9 @@ class Engine:
         if track.target_rel and track.target_rel != new_rel:
             src = self.s.target / track.target_rel
             dst = self.s.target / new_rel
-            if dst.exists():
+            # A drive that ignores case (most Macs' do) finds the song itself under the new name
+            # when only the case changed
+            if dst.exists() and not (src.exists() and dst.samefile(src)):
                 raise FileExistsError(f"cannot move to {new_rel}: it already exists")
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_file():
@@ -683,6 +685,7 @@ class Engine:
                 if side.is_file():
                     os.replace(side, dst.with_suffix(suffix))
             self._prune(src.parent)
+            self._respell(new_rel)
         changed = (sf.size, sf.mtime) != (track.size, track.mtime) or sf.side_mtime > track.updated
         self.db.rename(old, sf.rel)
         track = self.db.get(sf.rel)
@@ -715,6 +718,19 @@ class Engine:
             target.with_suffix(".txt").unlink(missing_ok=True)
             target.with_suffix(".lrc").unlink(missing_ok=True)
         self._prune(target.parent)
+
+    def _respell(self, target_rel: str) -> None:
+        """Give the folders of a target the case it asks for. On a drive that ignores case,
+        "the band" keeps its old name when its songs move to "The Band"."""
+        folder = self.s.target
+        for name in Path(target_rel).parent.parts:
+            names = {nfc(entry): entry for entry in os.listdir(folder)}
+            if nfc(name) not in names:
+                for entry in names.values():
+                    if nfc(entry).casefold() == nfc(name).casefold():
+                        os.rename(folder / entry, folder / name)
+                        break
+            folder = folder / name
 
     def _prune(self, folder: Path) -> None:
         """Remove folders emptied by a move or delete, never the target root."""

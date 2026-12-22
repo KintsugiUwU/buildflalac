@@ -117,7 +117,7 @@ follows renamed ones without losing their plays, refreshes retagged ones and, wi
 `JELLYFIN_*` settings, syncs play counts with Jellyfin both ways. Save it from Script Editor as
 an application. Every decision is made by flalac (`/api/mac-sync`); play counts keep a memory
 per Mac and song, add new plays from both sides, never pass on decreases and never count a
-play twice. Jellyfin also gets the Mac's last-played date when it is newer than its own. Any
+play twice. When files trade names, the plays follow the audio. Jellyfin also gets the Mac's last-played date when it is newer than its own. Any
 number of Macs can use it.
 
 ## ListenBrainz
@@ -130,8 +130,9 @@ imported listens, with the song's names and MusicBrainz IDs from its tags. Plays
 before the token was set are not sent. iTunes keeps only the date of a song's last play, so when
 a song was played several times between two syncs only the newest play has its real time; the
 others are placed one song length before it, or spread evenly back to the previous sync. Plays
-are queued in the same transaction as the play count memory and sent afterwards; what
-ListenBrainz does not take is sent at the next sync.
+are queued in the same transaction as the play count memory and sent afterwards; what can't be
+sent waits for the next sync. A play ListenBrainz refuses as invalid is dropped and noted in the
+log, so it doesn't hold up the others.
 
 ## Releases
 

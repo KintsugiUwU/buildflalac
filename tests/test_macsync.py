@@ -280,6 +280,9 @@ class FakeMusic:
     def __init__(self) -> None:
         self.tracks: dict[str, tuple[str, int]] = {}
         self.next = 1
+        self.refuses: set[str] = set()  # kinds of change that fail
+        self.broken = False  # the whole script fails
+        self.applied: list[str] = []
 
     def run(self, script: str, app: str, payload: str | None = None) -> str:
         from flalac import itunes
@@ -292,12 +295,19 @@ class FakeMusic:
                 self.tracks[f"N{self.next}"] = (path, 0)
                 self.next += 1
             return "0"
+        if self.broken:
+            raise itunes.LibraryError("Music quit")
+        failed = []
         for line in (payload or "").split("\n"):
             kind, pid, *rest = line.split("\t")
             path, plays = self.tracks[pid]
+            self.applied.append(kind)
+            if kind in self.refuses:
+                failed.append(pid)
+                continue
             if kind == "plays":
                 self.tracks[pid] = (path, int(rest[0]))
-        return "0"
+        return "\n".join(failed)
 
 
 def test_the_library_sync_keeps_notes_and_changes_of_both_rounds(db, tmp_path, monkeypatch):
@@ -560,3 +570,175 @@ def test_old_and_new_request_lines_both_parse():
     assert abs(new.tracks[0].played - (now - 120)) < 5
     assert new.tracks[1].played == 0.0
     assert abs(new.tracks[2].played - (now - 5.4e8)) < 5
+
+
+# Songs that share or trade files -------------------------------------------------------------
+
+
+def path(name: str) -> str:
+    return f"{ROOT}/A/{name}.m4a"
+
+
+def identity(db: Database, name: str, value: str) -> None:
+    track = db.get(f"A/{name}.flac")
+    track.identity = value
+    db.save(track)
+
+
+def test_the_albums_entry_stays_when_a_single_with_the_same_audio_goes(db):
+    mirror(db, "Single", "same")
+    mirror(db, "Album", "same")
+    jelly = FakeJellyfin({"A/Single.flac": 20, "A/Album.flac": 3})
+    text = request(("P1", 20, path("Single")), ("P2", 3, path("Album")))
+    assert run(db, jelly, text) == []
+    db.delete("A/Single.flac")
+    del jelly.counts["A/Single.flac"]
+    assert run(db, jelly, text) == ["remove\tP1"]
+    assert jelly.counts == {"A/Album.flac": 3}
+    assert run(db, jelly, request(("P2", 3, path("Album")))) == []
+
+
+@pytest.mark.parametrize("jellyfin_follows", [True, False])
+def test_plays_follow_the_audio_when_files_trade_names(db, jellyfin_follows):
+    mirror(db, "01", "X")
+    mirror(db, "02", "Y")
+    jelly = FakeJellyfin({"A/01.flac": 50, "A/02.flac": 1})
+    run(db, jelly, request(("P1", 50, path("01")), ("P2", 1, path("02"))))
+    identity(db, "01", "Y")
+    identity(db, "02", "X")
+    if jellyfin_follows:
+        jelly.counts = {"A/01.flac": 1, "A/02.flac": 50}
+    # two more plays of X, on the iPod, from before it had the new names
+    actions = run(db, jelly, request(("P1", 52, path("01")), ("P2", 1, path("02"))))
+    assert "plays\tP1\t1" in actions and "plays\tP2\t52" in actions
+    assert jelly.counts == {"A/01.flac": 1, "A/02.flac": 52}
+    actions = run(db, jelly, request(("P1", 1, path("01")), ("P2", 52, path("02"))))
+    assert not [a for a in actions if a.startswith("plays")]
+    assert jelly.counts == {"A/01.flac": 1, "A/02.flac": 52}
+
+
+def test_traded_names_wait_for_jellyfin_when_it_is_down(db):
+    mirror(db, "01", "X")
+    mirror(db, "02", "Y")
+    jelly = FakeJellyfin({"A/01.flac": 50, "A/02.flac": 1})
+    text = request(("P1", 50, path("01")), ("P2", 1, path("02")))
+    run(db, jelly, text)
+    identity(db, "01", "Y")
+    identity(db, "02", "X")
+    actions = run(db, FakeJellyfin({}), text)
+    assert not [a for a in actions if a.startswith("plays")]
+    run(db, jelly, text)
+    assert jelly.counts == {"A/01.flac": 1, "A/02.flac": 50}
+
+
+def test_renumbered_songs_keep_their_plays_without_jellyfin(db):
+    """A new track 01 pushes the others down: 01 -> 02, 02 -> 03 (which has no entry yet)."""
+    mirror(db, "01", "X")
+    mirror(db, "02", "Y")
+    run(db, None, request(("P1", 5, path("01")), ("P2", 9, path("02"))))
+    identity(db, "01", "new")
+    identity(db, "02", "X")
+    mirror(db, "03", "Y")
+    actions = run(db, None, request(("P1", 5, path("01")), ("P2", 9, path("02"))))
+    assert [a for a in actions if not a.startswith("refresh")] == [
+        "plays\tP1\t0",
+        "plays\tP2\t5",
+        f"add\t{path('03')}",
+    ]
+    text = request(("P1", 0, path("01")), ("P2", 5, path("02")), ("P3", 0, path("03")))
+    actions = run(db, None, text)
+    assert [a for a in actions if a.startswith("plays")] == ["plays\tP3\t9"]
+    text = request(("P1", 0, path("01")), ("P2", 5, path("02")), ("P3", 9, path("03")))
+    assert not [a for a in run(db, None, text) if a.startswith("plays")]
+    assert set(db.mac_memory("MacBook")) == {"P1", "P2", "P3"}
+
+
+def test_a_better_rip_keeps_the_plays(db):
+    mirror(db, "01", "X")
+    jelly = FakeJellyfin({"A/01.flac": 7})
+    text = request(("P1", 7, path("01")))
+    run(db, jelly, text)
+    identity(db, "01", "better")
+    jelly.counts["A/01.flac"] = 0
+    run(db, jelly, text)
+    assert jelly.counts["A/01.flac"] == 7
+
+
+def test_a_path_that_differs_only_in_case_is_the_same_song(db):
+    mirror(db, "The Song", "X")
+    assert run(db, None, request(("P1", 0, path("the song")))) == []
+
+
+# Changes Music did not carry out --------------------------------------------------------------
+
+
+def test_a_change_the_script_reports_as_failed_is_done_again(db):
+    mirror(db, "One", "i1")
+    mirror(db, "Two", "i2")
+    text = request(("P1", 0, path("One")), ("P2", 0, path("Two")))
+    run(db, None, text)
+    assert run(
+        db, None, text + "\nfailed\trefresh\tP1\nfailed\treadd\tP2\nfailed\trefresh\tP9"
+    ) == [
+        "refresh\tP1",
+        f"readd\tP2\t{path('Two')}\t0",
+    ]
+    assert run(db, None, text) == []
+
+
+@pytest.mark.parametrize("whole_script", [True, False])
+@pytest.mark.parametrize("kind", ["refresh", "readd"])
+def test_the_app_does_failed_changes_again(db, monkeypatch, kind, whole_script):
+    import dataclasses
+
+    from flalac import itunes
+
+    mirror(db, "One", "i1")
+    music = FakeMusic()
+    music.tracks["P1"] = (path("One"), 0)
+    monkeypatch.setattr(itunes, "_run", music.run)
+    settings = dataclasses.replace(Settings(), target=Path(ROOT))
+
+    def sync():
+        music.applied.clear()
+        return itunes.sync_library(settings, db, "MacBook", app="Music")
+
+    sync()
+    track = db.get("A/One.flac")
+    track.changed = time.time()
+    track.art_changed = track.changed if kind == "readd" else 0.0
+    db.save(track)
+    if whole_script:
+        music.broken = True
+        with pytest.raises(itunes.LibraryError):
+            sync()
+        music.broken = False
+    else:
+        music.refuses = {kind}
+        assert sync().failed == 1
+        music.refuses = set()
+    assert sync().failed == 0 and music.applied == [kind]
+    sync()
+    assert music.applied == []
+
+
+def test_a_refused_play_does_not_hold_up_the_others(db):
+    listens = [{"listened_at": n, "track_metadata": {"track_name": str(n)}} for n in range(5)]
+    db.save_mac_sync("MacBook", {}, 1.0, listens)
+    lb = FakeListenBrainz()
+    take = lb.submit
+
+    def submit(batch):
+        if any(listen["listened_at"] == 3 for listen in batch):
+            error = ListenBrainzError("HTTP Error 400")
+            error.refused = True
+            raise error
+        take(batch)
+
+    lb.submit = submit
+    syncer = MacSync(Settings(), db, None, lb)
+    actions = syncer.sync(parse_request(request()))
+    assert [listen["listened_at"] for listen in lb.sent] == [0, 1, 2, 4]
+    assert (syncer.listenbrainz_sent, syncer.listenbrainz_waiting) == (4, 0)
+    assert "info\t1 plays refused by ListenBrainz and dropped; see the log" in actions
+    assert db.pending_listens() == []

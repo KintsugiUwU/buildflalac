@@ -32,6 +32,9 @@ jobs:
         with:
           version: "0.13.6"
 
+      - name: Compile the AppleScripts
+        run: uv run --locked pytest -q tests/test_applescript.py
+
       - name: Cache the ffmpeg build
         uses: actions/cache@v4
         with:

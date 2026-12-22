@@ -21,7 +21,18 @@ from .config import Settings
 from .db import Database
 from .jellyfin import Jellyfin
 from .listenbrainz import ListenBrainz
-from .macsync import DATES_DONE, SENT, WAITING, MacSync, MacTrack, Request, nfc, seconds_ago
+from .macsync import (
+    DATES_DONE,
+    SENT,
+    WAITING,
+    MacSync,
+    MacTrack,
+    Request,
+    nfc,
+    seconds_ago,
+    set_unapplied,
+    unapplied,
+)
 
 ADD_BATCH = 100
 # How MacSync's notes about Jellyfin saves end
@@ -72,7 +83,7 @@ end aliasOf
 
 on run argv
 	set txt to read (POSIX file (item 1 of argv)) as «class utf8»
-	set failed to 0
+	set failed to {}
 	set AppleScript's text item delimiters to tab
 	tell application "APP"
 		with timeout of 1800 seconds
@@ -99,13 +110,15 @@ on run argv
 							set played count of t to ((item 4 of parts) as integer)
 						end if
 					on error
-						set failed to failed + 1
+						set end of failed to (item 2 of parts)
 					end try
 				end if
 			end repeat
 		end timeout
 	end tell
-	return failed
+	-- the persistent IDs of the changes that failed, one per line
+	set AppleScript's text item delimiters to linefeed
+	return failed as text
 end run
 """
 
@@ -216,7 +229,9 @@ def sync_library(
     dates = 0  # last-played dates saved in Jellyfin with no new count
     for _ in range(2):  # songs added in the first round get their play counts in the second
         tracks = read_library(app)
-        actions = syncer.sync(Request(library, nfc(str(settings.target)), tracks))
+        actions = syncer.sync(
+            Request(library, nfc(str(settings.target)), tracks, unapplied(db, library))
+        )
         adds = [a.split("\t", 1)[1] for a in actions if a.startswith("add\t")]
         changes = [a for a in actions if a.split("\t", 1)[0] in COUNTED]
         # A change round 2 makes again (a failed save retried) replaces round 1's
@@ -244,7 +259,12 @@ def sync_library(
             field = COUNTED[action.split("\t", 1)[0]]
             setattr(result, field, getattr(result, field) + 1)
         if changes:
-            result.failed += int(_run(APPLY, app, "\n".join(changes)) or 0)
+            failed = _run(APPLY, app, "\n".join(changes)).split()
+            result.failed += len(failed)
+            # Only what failed is done again next time; all of it when _run raised
+            set_unapplied(
+                db, library, {p: k for p, k in unapplied(db, library).items() if p in failed}
+            )
         for start in range(0, len(adds), ADD_BATCH):
             batch = adds[start : start + ADD_BATCH]
             result.failed += int(_run(ADD, app, "\n".join(batch)) or 0)
