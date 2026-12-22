@@ -34,13 +34,13 @@ on run
 	set notes to {}
 	repeat with pass from 1 to 2
 		try
-			set {pids, counts, locs, dates} to readLibrary(appName)
+			set {pids, counts, locs, playedDates} to readLibrary(appName)
 		on error message
 			display dialog "Could not read the " & appName & " library:" & return & message buttons {"OK"} default button 1 with icon stop
 			return
 		end try
 		try
-			set reply to askServer(root, pids, counts, locs, dates)
+			set reply to askServer(root, pids, counts, locs, playedDates)
 		on error message
 			display dialog "Could not reach flalac at " & serverURL & ":" & return & message buttons {"OK"} default button 1 with icon stop
 			return
@@ -83,14 +83,14 @@ on readLibrary(appName)
 		set pids to persistent ID of every file track of lp
 		set counts to played count of every file track of lp
 		set locs to location of every file track of lp
-		set dates to played date of every file track of lp
+		set playedDates to played date of every file track of lp
 	end timeout
 end tell
-return {pids, counts, locs, dates}"
+return {pids, counts, locs, playedDates}"
 	return run script code
 end readLibrary
 
-on askServer(root, pids, counts, locs, dates)
+on askServer(root, pids, counts, locs, playedDates)
 	set out to {"mac" & tab & (computer name of (system info)), "root" & tab & root}
 	set base to current date
 	repeat with i from 1 to count of pids
@@ -101,7 +101,7 @@ on askServer(root, pids, counts, locs, dates)
 		-- how long ago it was last played, in seconds (empty when never)
 		set ago to ""
 		try
-			set ago to (base - (item i of dates)) as text
+			set ago to (base - (item i of playedDates)) as text
 		end try
 		set end of out to "track" & tab & (item i of pids) & tab & (item i of counts) & tab & ago & tab & p
 	end repeat
