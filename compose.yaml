@@ -1,6 +1,6 @@
 services:
   flalac:
-    image: codeberg.org/kintsugiuwu/flalac:1.1.2
+    image: codeberg.org/kintsugiuwu/flalac:1.1.3
     container_name: flalac
     restart: unless-stopped
     ports:
